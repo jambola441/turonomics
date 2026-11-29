@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head><title>Log in</title></head>
+  <body>
+    <form action="/login" method="post">
+      <label for="username">Username</label>
+      <input id="username" name="username" type="text" />
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" />
+      <label><input name="keep" type="checkbox" /> Keep me Logged In</label>
+      <iframe title="reCAPTCHA" src="https://www.google.com/recaptcha/api2/anchor?k=example"></iframe>
+      <button type="submit">Log In</button>
+    </form>
+  </body>
+</html>

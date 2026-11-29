@@ -40,6 +40,8 @@ from sqlalchemy.orm import Session
 
 from turonomics_api.db.base import get_session
 from turonomics_api.db.models import ExtensionCheckin, ExtensionCommand, MessageDraft, Trip
+from turonomics_api.ezpass_session import SessionOut as EzpassSessionOut
+from turonomics_api.ezpass_session import session_out as ezpass_session_out
 from turonomics_api.routers.filings import filed_by_hand
 from turonomics_api.routers.invoices import fileable_invoice
 from turonomics_api.routers.tolls import require_token, token_configured
@@ -108,6 +110,9 @@ class CommandsResponse(BaseModel):
     extension_version: str | None
     listening: bool
     token_required: bool
+    # Whether that Chrome is logged in to E-ZPass and when that was last
+    # looked at; None until an extension that reports it has checked.
+    ezpass_session: EzpassSessionOut | None = None
 
 
 class DoneIn(BaseModel):
@@ -191,6 +196,7 @@ def list_commands(session: DbSession, limit: int = 10) -> CommandsResponse:
         extension_version=checkin.version if checkin else None,
         listening=checkin is not None and now - checkin.seen_at <= LISTENING_WITHIN,
         token_required=token_configured(),
+        ezpass_session=ezpass_session_out(session),
     )
 
 

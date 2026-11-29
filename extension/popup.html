@@ -93,6 +93,16 @@
         <!-- TOLLS_TOKEN on the API service. Stored in extension storage rather
              than typed per upload; blank is fine when the API has none set. -->
         <input id="tollsToken" type="password" placeholder="blank if TOLLS_TOKEN is unset" />
+        <!-- Off unless ticked. When E-ZPass is found logged out, this opens its
+             login page in a tab, and if Chrome's own password manager has
+             filled the form, ticks "Keep me Logged In" and presses Log in. Once
+             per logout. The extension never sees the password, and a CAPTCHA
+             or a one-time code stops it and is left to you. -->
+        <label class="check" for="ezpassAutoRelogin">
+          <input id="ezpassAutoRelogin" type="checkbox" />
+          Log back in to E-ZPass with the password Chrome has saved
+        </label>
+        <div id="ezpassSession" class="subtitle"></div>
         <button id="saveSettings" class="btn btn-quiet">Save</button>
         <div id="settingsSaved" class="result hidden">Saved.</div>
       </details>

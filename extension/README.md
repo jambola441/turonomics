@@ -65,6 +65,48 @@ look less like a script; a refusal is a reason to stop.
   ("unusual activity", "temporarily unavailable", "access denied", a 403 or
   429, …) it stops at once, makes no further requests, and pauses for an hour.
 
+### Staying logged in
+
+Three things, all of them about the session and none of them about the tolls:
+
+- **Keep-alive.** Every three hours (`KEEPALIVE_MINUTES` in
+  `src/ezpass-session.ts`) the extension asks the site's session route whether
+  there is a session, from an e-zpassny.com tab: an open one, or a hidden one it
+  closes after. Nobody knows how long a session really lasts or whether asking
+  extends it, so every look (logged in or out, and when) is kept in extension
+  storage and sent to the API. The gap between the first "in" and the next "out"
+  is the real lifetime; `extension_status` shows both ends.
+- **Told when it logs out.** When a keep-alive or a read finds the session gone,
+  the API sends one push: "E-ZPass is logged out on the Mac Mini". Once per
+  logout, however many checks find it still out, and again only after it has
+  been seen logged in. A refusal or an outage is not a logout and says nothing.
+- **Log back in, if you turn it on.** Off by default; **Settings → Log back in
+  to E-ZPass with the password Chrome has saved**. When the session is found
+  logged out it opens the site in a tab you can see, follows the site's own
+  "Log in" link if the form is not there, waits a few seconds for Chrome's
+  password manager to fill the form, ticks **Keep me Logged In** and presses
+  the button. Then it stops, whatever happened:
+  - It never types, reads, stores, logs or sends the password. It only checks
+    whether the fields have something in them. A form Chrome did not fill is
+    left alone.
+  - A CAPTCHA, a bot challenge or a one-time code ends it at once. The push
+    says which, and the tab is left open where it stopped.
+  - One attempt per logout and at least a day between attempts. If the site
+    refuses the saved password it does not try again until someone has logged
+    in by hand, or the setting is switched off and on.
+
+  **This has never been run against the real site.** Nobody building it has an
+  account, and the login page's markup is a guess (see
+  `fixtures/ezpass-login/`). Chrome is also known to show a saved password in
+  the field while giving the page an empty value until a person clicks; if it
+  does that here, the attempt stops and says "Chrome filled the form but holds
+  the password back until someone clicks the page", and logging in is one click
+  in the tab it left open. Watch the first one.
+
+Chrome running with every window closed (a Mac left alone) used to fail a read
+with "No current window". The hidden tab now gets a window of its own when
+there is none.
+
 ### The run log
 
 After every send the popup has a **Run log** under the result (closed when it
@@ -105,6 +147,9 @@ Under **Settings** in the popup:
 - **API** — defaults to `https://turonomics.onrender.com`.
 - **Tolls token** — `TOLLS_TOKEN` from the API service, if one is set there.
   Leave it blank if not.
+- **Log back in to E-ZPass with the password Chrome has saved** — off by
+  default; see *Staying logged in*. The line under it says whether the session
+  was logged in when last checked, and why the last automatic login stopped.
 
 ## What has been verified against the real site
 
@@ -145,6 +190,12 @@ become CSV. The function injected into the page lives in `src/background.ts` and
 does the least possible — get a token, make one call — so that every judgement
 is reachable by `npm test` without a browser.
 
+`src/ezpass-session.ts` is the same for the session: what counts as logged out,
+when the keep-alive runs, and whether a login page may be submitted. Its page
+function is run in the tests against hand-written pages in
+`fixtures/ezpass-login/`, in jsdom. `src/tabs.ts` opens a tab when Chrome has no
+window.
+
 `examples/ezpass/scraped-from-page.csv` is a contract between this extension and
 the Python importer: `tolls.test.ts` asserts the CSV writer still produces it byte
 for byte, and `api/tests/test_parsing_ezpass.py` asserts the importer still
@@ -168,6 +219,7 @@ reload.
 
 | version | needs | why |
 |---|---|---|
+| 1.23.0 | build + reload, and an API that has `/api/ezpass/session` | keeps the E-ZPass session alive with a touch every three hours and records each one; reports logged in/out to the API, which pushes once per logout; an off-by-default setting to log back in with the password Chrome has saved, stopping at any CAPTCHA, challenge or code; a queued read no longer fails with "No current window" when Chrome has no window open. A challenge page answering in place of the session route is no longer called "logged out" |
 | 1.22.2 | build + reload | the evidence sheet on a toll filing has a map under the tracker near each plaza (water, roads and their names, from the same tiles as the fleet page), and the sheet, now up to about a megabyte, is encoded in pieces so it rasterises. Older versions get the sheet without the map |
 | 1.22.1 | build + reload | price changes wait for Turo's calendar to show the new prices (it lags Turo's own "SUCCESS" by seconds) instead of reporting them failed, and calendar reads go in 60-day pages, which Turo answers: a read or a change over more than 60 days was refused with a 400 |
 | 1.22.0 | build + reload | reads and sets calendar prices when Claude asks through the MCP endpoint: the calendar with Turo's automatic price, its minimum and maximum and what is booked; comparable cars by month; and prices set on chosen dates or given back to Turo's automatic pricing. A date that is booked, past, over a year out or outside Turo's minimum and maximum refuses the whole change before anything is written; each date's outcome is read from Turo and the calendar read back, and every change can be undone. Blocked days are not included. The API hands Turo setting changes only to 1.22.0 or later |

@@ -1056,6 +1056,30 @@ class FilingProposal(Base):
     command: Mapped[ExtensionCommand | None] = relationship()
 
 
+class EzpassCheck(Base):
+    """One look at whether the computer's Chrome is logged in to E-ZPass.
+
+    Posted by the extension after each keep-alive, each read and each automatic
+    login attempt. All of them are kept: how long a session really lasts is not
+    known, and the gap between the first "in" and the next "out" is the only
+    way to find out. See ``ezpass_session``.
+    """
+
+    __tablename__ = "ezpass_check"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    # in | out | unknown (the site refused, or was down: neither in nor out).
+    state: Mapped[str] = mapped_column(String(8))
+    # keepalive | read | relogin
+    source: Mapped[str] = mapped_column(String(10))
+    # Why an automatic login stopped, by name; the words are in ezpass_session.
+    obstacle: Mapped[str | None] = mapped_column(String(30))
+    # A login attempt follows this look, so its alert waits for the outcome.
+    relogin_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    extension_version: Mapped[str | None] = mapped_column(String(20))
+
+
 class ExtensionCheckin(Base):
     """When the extension last asked for work, so the site can say whether
     anything is listening before a person waits on a button that cannot fire.

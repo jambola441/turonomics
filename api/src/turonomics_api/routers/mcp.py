@@ -1217,7 +1217,10 @@ TOOLS: dict[str, tuple[Tool, dict[str, Any]]] = {
         "title": "The browser extension",
         "description": (
             "Whether the extension in the operator's Chrome is listening, and what it "
-            "was last asked to do (pull from Turo, read E-ZPass, file) with the result."
+            "was last asked to do (pull from Turo, read E-ZPass, file) with the result. "
+            "ezpass_session says whether that Chrome is logged in to E-ZPass (state in or "
+            "out), when that was last checked, since when, and why an automatic login "
+            "stopped if one was tried."
         ),
         "inputSchema": _schema({"limit": _LIMIT}),
     }),

@@ -25,6 +25,7 @@ from urllib.parse import urlencode
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from turonomics_api import ezpass_session
 from turonomics_api.db.models import Task, TaskState, User, Vehicle
 from turonomics_api.settings import asp_alert_lead_minutes, fleet_timezone, site_url
 
@@ -195,6 +196,30 @@ def assignments_due(session: Session, *, now: datetime | None = None) -> list[Al
     return [assignment_alert(task, vehicle, user, now=now) for task, vehicle, user in rows]
 
 
+def ezpass_alerts(session: Session, *, now: datetime) -> list[Alert]:
+    """The one thing to say while the computer's Chrome is logged out of E-ZPass.
+
+    Due for as long as it is logged out, and keyed on when this logout was
+    first seen: the extension reports it again every few hours and it is still
+    said once. Logging back in ends it, and the next logout has a new key.
+    """
+    found = ezpass_session.status(session)
+    if not ezpass_session.alert_due(found, now=now) or found.since is None:
+        return []
+    body = "Tolls cannot be read until someone logs in at e-zpassny.com in that Chrome."
+    if found.obstacle:
+        reason = ezpass_session.OBSTACLES.get(found.obstacle, "it could not finish")
+        body = f"{body} Automatic login stopped: {reason}."
+    return [
+        Alert(
+            dedupe_key=f"ezpass:logged-out:{int(found.since.timestamp())}",
+            title="E-ZPass is logged out on the Mac Mini",
+            body=body,
+            url=site_url(),
+        )
+    ]
+
+
 def alerts_due(session: Session, *, now: datetime | None = None) -> list[Alert]:
     """Every alert the fleet warrants at this moment, before deduplication.
 
@@ -217,4 +242,4 @@ def alerts_due(session: Session, *, now: datetime | None = None) -> list[Alert]:
     ).all()
     found = [alert_for(task, vehicle, now=now, leads=leads) for task, vehicle in rows]
     deadlines = [alert for alert in found if alert is not None]
-    return deadlines + assignments_due(session, now=now)
+    return deadlines + assignments_due(session, now=now) + ezpass_alerts(session, now=now)

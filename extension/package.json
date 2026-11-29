@@ -1,6 +1,6 @@
 {
   "name": "turonomics-extension",
-  "version": "1.22.2",
+  "version": "1.23.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,10 +11,12 @@
   },
   "devDependencies": {
     "@types/chrome": "^0.0.268",
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^20.19.43",
     "@typescript-eslint/eslint-plugin": "^7.0.0",
     "@typescript-eslint/parser": "^7.0.0",
     "eslint": "^8.57.0",
+    "jsdom": "^31.0.1",
     "typescript": "^5.4.0"
   }
 }

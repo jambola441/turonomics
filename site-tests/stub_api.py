@@ -143,6 +143,48 @@ STUB_TAG_B = "99900000002"
 STUB_TAG_C = "99900000003"
 
 
+# The visit plan, in the shape ``visit_inputs.visit_plan`` returns. One visit
+# with a window and two cars, one already late, a car left out because nobody
+# confirmed its side, and a task that cannot be done in time: every branch the
+# panel words differently.
+VISITS = {
+    "visits": [
+        {"window": {"earliest_start": _iso(minutes=-1), "latest_start": _iso(minutes=-1)},
+         "late": True, "assignee": None, "cars": ["Jolene"],
+         "tasks": [{"task_id": "11111111-1111-1111-1111-111111111111", "vehicle": "Jolene",
+                    "kind": "asp_move", "title": "Move Jolene", "due_by": _iso(minutes=10),
+                    "not_before": _iso(minutes=-1), "minutes": 20, "assignee": None,
+                    "late": True}],
+         "minutes": {"tasks": 20, "between_cars": 0, "travel": 30, "total": 50},
+         "cost_cents": 2500},
+        {"window": {"earliest_start": _iso(hours=6), "latest_start": _iso(hours=20)},
+         "late": False, "assignee": "Sam", "cars": ["Jimmy", "Jolene"],
+         "tasks": [{"task_id": "22222222-2222-2222-2222-222222222222", "vehicle": "Jolene",
+                    "kind": "fuel", "title": "Top up the tank", "due_by": _iso(hours=21),
+                    "not_before": _iso(minutes=-1), "minutes": 20, "assignee": "Sam",
+                    "late": False},
+                   {"task_id": "33333333-3333-3333-3333-333333333333", "vehicle": "Jimmy",
+                    "kind": "clean", "title": "Clean Jimmy", "due_by": None,
+                    "not_before": _iso(hours=6), "minutes": 45, "assignee": "Sam",
+                    "late": False}],
+         "minutes": {"tasks": 65, "between_cars": 5, "travel": 30, "total": 100},
+         "cost_cents": 5000},
+    ],
+    "totals": {"visits": 2, "minutes": 150, "cost_cents": 7500},
+    "baseline": {"visits": 3, "minutes": 175, "cost_cents": 8750,
+                 "what": "the same tasks with a visit each"},
+    "saving": {"visits": 1, "minutes": 25, "cost_cents": 1250},
+    "blocked": [{"task_id": "44444444-4444-4444-4444-444444444444", "vehicle": "Jimmy",
+                 "kind": "maintenance", "title": "Wipers", "due_by": _iso(hours=3),
+                 "assignee": None,
+                 "why": "the car is out with a guest until after this is due"}],
+    "needs_confirming": [{"vehicle": "Jade", "session_id": "55555555-5555-5555-5555-555555555555",
+                          "parked_since": _iso(hours=-2), "why": "not confirmed"}],
+    "not_covered": [],
+    "fleet_timezone": "America/New_York",
+}
+
+
 def _toll(**over: object) -> dict:
     row = {
         "id": "dddd0000-0000-0000-0000-000000000000",
@@ -617,6 +659,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authorized(record=False):
                 return
             self._send(_tolls_payload())
+        elif self.path.startswith("/api/visits"):
+            if not self._authorized(record=False):
+                return
+            self._send(VISITS)
         elif "/spots" in self.path:
             if not self._authorized(record=False):
                 return

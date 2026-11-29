@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel
@@ -33,6 +33,7 @@ from turonomics_api.ingest.spots import DEFAULT_RADIUS_M, suggest_spots
 from turonomics_api.ingest.tasks import active_trip, refresh_move_task
 from turonomics_api.routers.tolls import require_token
 from turonomics_api.settings import fleet_timezone, map_tiles
+from turonomics_api.visit_inputs import visit_plan
 
 router = APIRouter(prefix="/api", tags=["fleet"])
 
@@ -539,3 +540,16 @@ def suggest_parking(
             for s in found
         ],
     )
+
+
+@router.get("/visits")
+def get_visit_plan(session: DbSession, authorization: Auth = None) -> dict[str, Any]:
+    """Every open task across the fleet, grouped into the fewest visits.
+
+    The same answer the MCP ``plan_visits`` tool gives, for the fleet page. A
+    separate call rather than part of the fleet payload, like the spots: it is
+    wanted when somebody is deciding when to go, not on every refresh. It reads
+    and changes nothing.
+    """
+    require_token(authorization)
+    return visit_plan(session)

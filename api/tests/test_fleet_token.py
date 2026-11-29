@@ -38,6 +38,7 @@ def test_every_fleet_endpoint_refuses_a_request_without_the_token(api_client, ta
     calls = [
         ("get", "/api/fleet", None),
         ("get", f"/api/vehicles/{car}/spots", None),
+        ("get", "/api/visits", None),
         ("post", f"/api/tasks/{task.id}/done", None),
         ("post", f"/api/tasks/{task.id}/undo", None),
         ("post", f"/api/parking/{uuid.uuid4()}/confirm", {"segment_side_id": str(uuid.uuid4())}),
@@ -58,3 +59,14 @@ def test_with_the_token_they_work_as_before(api_client, session, task) -> None:
     assert done.status_code == 200 and done.json()["tasks"] == []
     session.refresh(task)
     assert task.state is TaskState.done
+
+
+def test_the_visit_plan_is_the_one_the_planner_gives(api_client, session, task) -> None:
+    plan = api_client.get("/api/visits", headers=AUTH)
+    assert plan.status_code == 200
+    body = plan.json()
+    assert [t["title"] for v in body["visits"] for t in v["tasks"]] == ["Top up the tank"]
+    assert body["totals"]["visits"] == body["baseline"]["visits"] == 1
+    # Asking is not doing.
+    session.refresh(task)
+    assert task.state is TaskState.open

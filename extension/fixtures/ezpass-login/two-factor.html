@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+  <head><title>Confirm it is you</title></head>
+  <body>
+    <h1>Confirm it is you</h1>
+    <p>We sent a code to the phone number on your account.</p>
+    <form action="/login/verify" method="post">
+      <label for="code">Code</label>
+      <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" />
+      <button type="submit">Continue</button>
+    </form>
+  </body>
+</html>

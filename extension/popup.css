@@ -138,3 +138,15 @@ input[type="password"] {
 .btn-quiet:hover {
   background: #e0e3ea;
 }
+
+/* A setting that is a tick box: the words sit beside it, in sentence case. */
+label.check {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin: 8px 0 4px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: #333;
+}

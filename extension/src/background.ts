@@ -49,6 +49,35 @@ import {
   type Embedded,
   type SeenCall,
 } from "./turo.js";
+import {
+  afterSubmit,
+  AFTER_SUBMIT_POLL_MS,
+  AFTER_SUBMIT_POLLS,
+  appendCheck,
+  AUTOFILL_POLL_MS,
+  AUTOFILL_WAIT_MS,
+  decideLogin,
+  ezpassLoginInPage,
+  ezpassSessionInPage,
+  KEEPALIVE_ALARM,
+  KEEPALIVE_FIRST_MINUTES,
+  KEEPALIVE_MINUTES,
+  keepAliveGate,
+  nextSession,
+  OBSTACLES,
+  readHistory,
+  readRelogin,
+  readSession,
+  reloginGate,
+  sessionVerdict,
+  type LoginSnapshot,
+  type Obstacle,
+  type ReloginRecord,
+  type SessionCheck,
+  type SessionProbe,
+  type SessionRecord,
+} from "./ezpass-session.js";
+import { openTab, serialiser, type TabOpener } from "./tabs.js";
 import { runSetting } from "./turo-settings.js";
 import type { TuroCall, TuroReply } from "./turo-settings.js";
 import type {
@@ -200,15 +229,18 @@ interface Settings {
   tollsToken: string;
   /** How many months of E-ZPass activity a run reads. */
   tollsMonths: number;
+  /** Whether a logged-out E-ZPass may be logged back in with Chrome's saved password. Off unless set. */
+  autoRelogin: boolean;
 }
 
 async function settings(): Promise<Settings> {
-  const stored = await chrome.storage.local.get(["apiBase", "tollsToken", "tollsMonths"]);
+  const stored = await chrome.storage.local.get(["apiBase", "tollsToken", "tollsMonths", "ezpassAutoRelogin"]);
   const months = Number(stored.tollsMonths);
   return {
     apiBase: String(stored.apiBase || DEFAULT_API).replace(/\/$/, ""),
     tollsToken: String(stored.tollsToken || ""),
     tollsMonths: Number.isFinite(months) && months >= 1 ? Math.min(Math.round(months), 36) : HISTORY_MONTHS,
+    autoRelogin: stored.ezpassAutoRelogin === true,
   };
 }
 
@@ -1061,7 +1093,7 @@ chrome.runtime.onMessage.addListener((message: MessageType, _sender, sendRespons
   }
 
   if (message.type === "SEND_TOLLS") {
-    readEzpass()
+    ezpassTurn(() => readEzpass())
       .then(
       (result) => sendResponse({ type: "SEND_TOLLS_RESULT", result } satisfies MessageType),
       (error: unknown) =>
@@ -1159,7 +1191,24 @@ const COMMANDS_ALARM = "turonomics-commands";
  */
 function startListening(): void {
   void chrome.alarms.create(COMMANDS_ALARM, { periodInMinutes: 0.5 });
+  void ensureKeepAliveAlarm();
   void ensureOffscreen();
+}
+
+/**
+ * The E-ZPass keep-alive's own alarm, made only if it is not already there.
+ *
+ * `startListening` runs every time the worker wakes, and creating an alarm
+ * again restarts its clock: made unconditionally, a three-hour alarm in a
+ * worker that restarts more often than that would never fire.
+ */
+async function ensureKeepAliveAlarm(): Promise<void> {
+  const existing = await chrome.alarms.get(KEEPALIVE_ALARM);
+  if (existing?.periodInMinutes === KEEPALIVE_MINUTES) return;
+  await chrome.alarms.create(KEEPALIVE_ALARM, {
+    delayInMinutes: KEEPALIVE_FIRST_MINUTES,
+    periodInMinutes: KEEPALIVE_MINUTES,
+  });
 }
 
 async function ensureOffscreen(): Promise<void> {
@@ -1177,9 +1226,17 @@ async function ensureOffscreen(): Promise<void> {
 chrome.runtime.onStartup.addListener(startListening);
 chrome.runtime.onInstalled.addListener(startListening);
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === KEEPALIVE_ALARM) {
+    void ezpassTurn(keepEzpassAlive).catch((error: unknown) =>
+      LOG("keep-alive:", error instanceof Error ? error.message : String(error))
+    );
+    return;
+  }
   if (alarm.name !== COMMANDS_ALARM) return;
   void ensureOffscreen();
   void runCommands();
+  // A check the API was asleep for goes up on a later tick.
+  void reportChecks();
 });
 startListening();
 
@@ -1357,7 +1414,7 @@ function turoSessionInPage(): Promise<number> {
 
 /** Read E-ZPass, queued from the site — from the phone, typically. */
 async function runTollsCommand(): Promise<{ ok: boolean; result: string }> {
-  const run = await readEzpass();
+  const run = await ezpassTurn(() => readEzpass());
   await chrome.storage.local.set({ lastTollsRun: { at: Date.now(), log: run.log ?? [] } });
   return describeTollsCommand(run);
 }
@@ -1385,6 +1442,8 @@ interface EzpassCall {
   body: unknown;
   /** The first of the answer's text, for a refusal that is not JSON. */
   text: string;
+  /** With "out": whether the session route's answer was JSON at all. */
+  sessionJson?: boolean;
 }
 
 /**
@@ -1396,9 +1455,19 @@ interface EzpassCall {
 async function ezpassCallInPage(url: string, request: Record<string, unknown>): Promise<EzpassCall> {
   try {
     const session = await fetch("/api/auth/session", { credentials: "include", headers: { Accept: "application/json" } });
-    const auth = (await session.json().catch(() => null)) as { accessToken?: unknown } | null;
+    const answer = await session.text();
+    let auth: { accessToken?: unknown } | null = null;
+    let sessionJson = true;
+    try {
+      auth = JSON.parse(answer) as { accessToken?: unknown } | null;
+    } catch {
+      sessionJson = false;
+    }
     if (!auth || typeof auth.accessToken !== "string" || !auth.accessToken) {
-      return { outcome: "out", status: session.status, body: null, text: "" };
+      // Whether that was the site saying "no session" or something else
+      // answering in its place (a challenge, an outage) is decided in the
+      // worker by `sessionVerdict`; a page cannot import it.
+      return { outcome: "out", status: session.status, body: null, text: sessionJson ? "" : answer.slice(0, 400), sessionJson };
     }
     const response = await fetch(url, {
       method: "POST",
@@ -1412,12 +1481,24 @@ async function ezpassCallInPage(url: string, request: Record<string, unknown>): 
     } catch {
       body = null;
     }
-    if (response.status === 401) return { outcome: "out", status: 401, body: null, text: "" };
+    if (response.status === 401) return { outcome: "out", status: 401, body: null, text: "", sessionJson: true };
     return { outcome: response.ok ? "ok" : "fail", status: response.status, body, text: raw.slice(0, 400) };
   } catch (error) {
     return { outcome: "fail", status: 0, body: null, text: error instanceof Error ? error.message : String(error) };
   }
 }
+
+/**
+ * How a tab is opened: in the current window, or in a new one when Chrome is
+ * running with none (see tabs.ts; that was "No current window").
+ */
+const tabOpener: TabOpener = {
+  createTab: (options) => chrome.tabs.create(options),
+  createWindow: (options) => chrome.windows.create(options),
+};
+
+/** One piece of E-ZPass work at a time: a read, a keep-alive or a login. */
+const ezpassTurn = serialiser();
 
 /** An e-zpassny.com tab to call from: an open one, or a hidden one closed after. */
 async function withEzpassTab<T>(work: (tabId: number) => Promise<T>): Promise<T> {
@@ -1426,9 +1507,7 @@ async function withEzpassTab<T>(work: (tabId: number) => Promise<T>): Promise<T>
   let id = existing?.id;
   let opened = false;
   if (id === undefined) {
-    const created = await chrome.tabs.create({ url: EZPASS_HOME, active: false });
-    if (created.id === undefined) throw new Error("could not open an E-ZPass tab");
-    id = created.id;
+    id = await openTab(tabOpener, EZPASS_HOME);
     opened = true;
     await waitForLoad(id, "E-ZPass");
   }
@@ -1459,8 +1538,8 @@ function waitForLoad(id: number, site: string): Promise<void> {
  * Read the E-ZPass statement through the site's API and post it, a window at a
  * time, newest first. Same pacing and pause-on-refusal as the page-driven read.
  */
-async function readEzpass(): Promise<SendTollsResult> {
-  startTrace();
+async function readEzpass(again = false): Promise<SendTollsResult> {
+  if (!again) startTrace();
   const stored = await chrome.storage.local.get(["tollsBlockedUntil"]);
   const refusal = runGate(
     Date.now(),
@@ -1480,10 +1559,18 @@ async function readEzpass(): Promise<SendTollsResult> {
           ? `finished: ${result.result.rows} rows read, ${result.result.imported} new, ${result.result.already_known} known, ${result.result.matched} attributed`
           : "finished with nothing sent"
     );
+    // A read that got its answers is as good a sighting of the session as a
+    // keep-alive, and resets the keep-alive's clock.
+    if (!result.problem) await sessionSeen({ state: "in", source: "read" });
     return { ...result, log: trace };
   } catch (error) {
     if (error instanceof EzpassLoggedOut) {
       note("logged out: the session route gave no token");
+      if (!again && (await ezpassLoggedOut("read"))) {
+        note("logged back in automatically; reading again");
+        return readEzpass(true);
+      }
+      if (again) await sessionSeen({ state: "out", source: "read" });
       return { result: null, source: "none", rowCount: 0, problem: EZPASS_LOGGED_OUT, log: trace };
     }
     if (error instanceof SiteRefused) {
@@ -1532,8 +1619,16 @@ async function readEzpassWindows(tabId: number): Promise<SendTollsResult> {
         func: ezpassCallInPage,
         args: [EZPASS_API, transactionRequest(range, start)],
       });
-      const call = injected?.result as EzpassCall | undefined;
-      if (!call || call.outcome === "out") throw new EzpassLoggedOut();
+      const answered = injected?.result as EzpassCall | undefined;
+      if (!answered) throw new Error("the E-ZPass page gave no answer");
+      // No token is only a logout when the site itself said so. A challenge
+      // or an outage answering in the session route's place is a failed call,
+      // and is read below for whether it is a refusal.
+      const loggedOut =
+        answered.outcome === "out" &&
+        sessionVerdict({ status: answered.status, json: answered.sessionJson !== false, token: false, text: answered.text }) === "out";
+      if (loggedOut) throw new EzpassLoggedOut();
+      const call: EzpassCall = answered.outcome === "out" ? { ...answered, outcome: "fail" } : answered;
       const page = call.outcome === "ok" ? readTransactionAnswer(call.body) : null;
       if (!page) {
         const blocked = looksBlocked(call.text) ?? (call.status === 403 || call.status === 429 ? `status ${call.status}` : null);
@@ -1588,8 +1683,209 @@ async function turoTabForCommands(): Promise<{ id: number; opened: boolean }> {
   const existing = open.find((tab) => tab.id !== undefined && !tab.discarded);
   if (existing?.id !== undefined) return { id: existing.id, opened: false };
 
-  const created = await chrome.tabs.create({ url: "https://turo.com/us/en/trips", active: false });
-  if (created.id === undefined) throw new Error("could not open a Turo tab");
-  await waitForLoad(created.id, "Turo");
-  return { id: created.id, opened: true };
+  const id = await openTab(tabOpener, "https://turo.com/us/en/trips");
+  await waitForLoad(id, "Turo");
+  return { id, opened: true };
+}
+
+// ---------------------------------------------------------------------------
+// The E-ZPass session: kept alive, watched, and logged back in once
+// ---------------------------------------------------------------------------
+// The decisions are in ezpass-session.ts. This opens the tabs, keeps the
+// record in extension storage and tells the API, which is what tells the owner.
+
+/** Ask the session route from an e-zpassny.com tab; undefined when the page gave no answer. */
+async function probeSession(tabId: number): Promise<SessionProbe | undefined> {
+  const [injected] = await chrome.scripting.executeScript({ target: { tabId }, func: ezpassSessionInPage });
+  return injected?.result as SessionProbe | undefined;
+}
+
+/**
+ * Touch the session route so the session does not idle out, and record what
+ * it said. Whether touching it extends anything is not known (see
+ * KEEPALIVE_MINUTES); the record is how that gets found out.
+ */
+async function keepEzpassAlive(): Promise<void> {
+  const stored = await chrome.storage.local.get(["tollsBlockedUntil", "ezpassSession"]);
+  const gate = keepAliveGate(
+    Date.now(),
+    readSession(stored.ezpassSession).checkedAt,
+    typeof stored.tollsBlockedUntil === "number" ? stored.tollsBlockedUntil : null
+  );
+  if (gate) {
+    LOG(`keep-alive skipped: ${gate}`);
+    return;
+  }
+  let probe: SessionProbe | undefined;
+  try {
+    probe = await withEzpassTab(probeSession);
+  } catch (error) {
+    LOG("keep-alive could not reach E-ZPass:", error instanceof Error ? error.message : String(error));
+  }
+  const verdict = sessionVerdict(probe);
+  LOG(`keep-alive: ${verdict}${probe ? ` (status ${probe.status})` : ""}`);
+  if (verdict === "out") {
+    await ezpassLoggedOut("keepalive");
+    return;
+  }
+  if (verdict === "unknown" && probe && (looksBlocked(probe.text) || probe.status === 403 || probe.status === 429)) {
+    // The same rule as a read: a refusal is a reason to leave the site alone.
+    await chrome.storage.local.set({ tollsBlockedUntil: Date.now() + BLOCK_PAUSE_MS });
+  }
+  await sessionSeen({ state: verdict, source: "keepalive" });
+}
+
+/** Record one check in extension storage and send it to the API. */
+async function sessionSeen(check: Omit<SessionCheck, "at">): Promise<SessionRecord> {
+  const stored = await chrome.storage.local.get(["ezpassSession", "ezpassChecks"]);
+  const full: SessionCheck = { ...check, at: Date.now() };
+  const session = nextSession(readSession(stored.ezpassSession), full);
+  await chrome.storage.local.set({
+    ezpassSession: session,
+    ezpassChecks: appendCheck(readHistory(stored.ezpassChecks), full),
+  });
+  // Someone has logged in by hand since the site refused the saved password.
+  if (check.state === "in" && check.source !== "relogin") await chrome.storage.local.remove("ezpassReloginRejected");
+  await reportChecks();
+  return session;
+}
+
+/**
+ * Send the API every check it has not had. Never throws: the API being asleep
+ * must not fail a read, and the checks stay marked unsent for the next tick.
+ */
+async function reportChecks(): Promise<void> {
+  try {
+    const stored = await chrome.storage.local.get(["ezpassChecks"]);
+    const history = readHistory(stored.ezpassChecks);
+    const unsent = history.filter((check) => !check.reported);
+    if (!unsent.length) return;
+    const { apiBase, tollsToken } = await settings();
+    const response = await fetch(`${apiBase}/api/ezpass/session`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Extension-Version": chrome.runtime.getManifest().version,
+        ...(tollsToken ? { Authorization: `Bearer ${tollsToken}` } : {}),
+      },
+      body: JSON.stringify({
+        checks: unsent.map((check) => ({
+          at: new Date(check.at).toISOString(),
+          state: check.state,
+          source: check.source,
+          ...(check.obstacle ? { obstacle: check.obstacle } : {}),
+          ...(check.pending ? { relogin_pending: true } : {}),
+        })),
+      }),
+    });
+    if (!response.ok) return;
+    const sent = new Set(unsent.map((check) => check.at));
+    // Read again: a check may have been added while the request was out.
+    const latest = readHistory((await chrome.storage.local.get(["ezpassChecks"])).ezpassChecks);
+    await chrome.storage.local.set({
+      ezpassChecks: latest.map((check) => (sent.has(check.at) ? { ...check, reported: true } : check)),
+    });
+  } catch (error) {
+    LOG("reporting the E-ZPass session:", error instanceof Error ? error.message : String(error));
+  }
+}
+
+/**
+ * The session was found logged out. Tell the API, and, if the owner has turned
+ * it on and the gate allows, try once to log back in. True when it is back.
+ *
+ * The attempt is written to storage before the page is touched, so a worker
+ * that dies halfway has still used up this logout's one attempt.
+ */
+async function ezpassLoggedOut(source: "keepalive" | "read"): Promise<boolean> {
+  const { autoRelogin } = await settings();
+  const stored = await chrome.storage.local.get(["ezpassSession", "ezpassRelogin", "ezpassReloginRejected"]);
+  const now = Date.now();
+  const loggedOutAt = nextSession(readSession(stored.ezpassSession), { at: now, state: "out", source }).since;
+  const gate = reloginGate({
+    enabled: autoRelogin,
+    now,
+    loggedOutAt,
+    last: readRelogin(stored.ezpassRelogin),
+    rejected: stored.ezpassReloginRejected === true,
+  });
+  if (gate) {
+    LOG(`E-ZPass is logged out; not logging in: ${gate}`);
+    await sessionSeen({ state: "out", source });
+    return false;
+  }
+
+  const attempt: ReloginRecord = { at: now, loggedOutAt, outcome: "started" };
+  await chrome.storage.local.set({ ezpassRelogin: attempt });
+  await sessionSeen({ state: "out", source, pending: true });
+
+  let obstacle: Obstacle | null;
+  try {
+    obstacle = await attemptRelogin();
+  } catch (error) {
+    LOG("automatic login:", error instanceof Error ? error.message : String(error));
+    obstacle = "error";
+  }
+  await chrome.storage.local.set({
+    ezpassRelogin: { ...attempt, outcome: obstacle ?? "in" } satisfies ReloginRecord,
+    ...(obstacle === "rejected" ? { ezpassReloginRejected: true } : {}),
+  });
+  LOG(obstacle ? `automatic login stopped: ${OBSTACLES[obstacle]}` : "automatic login: back in");
+  if (obstacle) await sessionSeen({ state: "out", source: "relogin", obstacle });
+  else await sessionSeen({ state: "in", source: "relogin" });
+  return obstacle === null;
+}
+
+/** Look at the page until it can be acted on, a hard stop shows, or the wait runs out. */
+async function settledLoginPage(tabId: number, mayFollow: boolean): Promise<LoginSnapshot> {
+  let page = await inPage(tabId, ezpassLoginInPage, [false]);
+  for (let waited = 0; waited < AUTOFILL_WAIT_MS; waited += AUTOFILL_POLL_MS) {
+    const decision = decideLogin(page, mayFollow);
+    // Only a form still waiting for Chrome to fill it is worth another look.
+    if (decision.action !== "stop" || !["not-autofilled", "no-login-form"].includes(decision.obstacle)) break;
+    await sleep(AUTOFILL_POLL_MS);
+    page = await inPage(tabId, ezpassLoginInPage, [false]);
+  }
+  return page;
+}
+
+/**
+ * One attempt at logging in, in a tab the owner can see. Null when a session
+ * followed; otherwise why it stopped.
+ *
+ * It submits a form Chrome's password manager filled and types nothing itself.
+ * The form is submitted at most once. A tab it stops on is left open, so the
+ * owner finds the page where it stopped; a tab that got in is closed.
+ */
+async function attemptRelogin(): Promise<Obstacle | null> {
+  const tabId = await openTab(tabOpener, EZPASS_HOME, true);
+  await waitForLoad(tabId, "E-ZPass");
+  let page = await settledLoginPage(tabId, true);
+  let decision = decideLogin(page, true);
+  if (decision.action === "follow") {
+    // The site's own "Log in" link, once, and only to a page on the site.
+    const loaded = waitForLoad(tabId, "E-ZPass");
+    await chrome.tabs.update(tabId, { url: decision.url });
+    await loaded;
+    page = await settledLoginPage(tabId, false);
+    decision = decideLogin(page, false);
+  }
+  if (decision.action !== "submit") return decision.action === "stop" ? decision.obstacle : "no-login-form";
+
+  const acted = await inPage(tabId, ezpassLoginInPage, [true], 1);
+  if (!acted.submitted) return "not-autofilled";
+
+  for (let look = 0; look < AFTER_SUBMIT_POLLS; look++) {
+    await sleep(AFTER_SUBMIT_POLL_MS);
+    // Mid-navigation the page cannot be asked; that look is skipped.
+    const probe = await probeSession(tabId).catch(() => undefined);
+    if (sessionVerdict(probe) === "in") {
+      chrome.tabs.remove(tabId).catch(() => undefined);
+      return null;
+    }
+    const now = await inPage(tabId, ezpassLoginInPage, [false], 2).catch(() => null);
+    const obstacle = now ? afterSubmit(now) : null;
+    if (obstacle) return obstacle;
+  }
+  return "no-session-after-submit";
 }

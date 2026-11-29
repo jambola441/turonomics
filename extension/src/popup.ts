@@ -10,6 +10,7 @@
  *          point of it is not having to remember to do this by hand.
  */
 
+import { describeSession, OBSTACLES, readRelogin, readSession } from "./ezpass-session.js";
 import { describeFiling, describePull } from "./turo.js";
 import type { MessageType, SendTollsResult, TuroTrip } from "./types.js";
 
@@ -125,6 +126,8 @@ const tollsReportEl = document.getElementById("tollsReport") as HTMLPreElement;
 const apiBaseEl = document.getElementById("apiBase") as HTMLInputElement;
 const tollsTokenEl = document.getElementById("tollsToken") as HTMLInputElement;
 const tollsMonthsEl = document.getElementById("tollsMonths") as HTMLInputElement;
+const autoReloginEl = document.getElementById("ezpassAutoRelogin") as HTMLInputElement;
+const ezpassSessionEl = document.getElementById("ezpassSession") as HTMLDivElement;
 const saveSettingsBtn = document.getElementById("saveSettings") as HTMLButtonElement;
 const settingsSavedEl = document.getElementById("settingsSaved") as HTMLDivElement;
 
@@ -236,7 +239,17 @@ tollsBtn.addEventListener("click", async () => {
 // Settings
 // ---------------------------------------------------------------------------
 void (async () => {
-  const stored = await chrome.storage.local.get(["apiBase", "tollsToken", "tollsMonths"]);
+  const stored = await chrome.storage.local.get([
+    "apiBase", "tollsToken", "tollsMonths", "ezpassAutoRelogin", "ezpassSession", "ezpassRelogin",
+  ]);
+  autoReloginEl.checked = stored.ezpassAutoRelogin === true;
+  // Where the session stands and, if a login was tried, how it ended.
+  const lines = [describeSession(readSession(stored.ezpassSession), Date.now())];
+  const relogin = readRelogin(stored.ezpassRelogin);
+  if (relogin && relogin.outcome !== "in" && relogin.outcome !== "started") {
+    lines.push(`Last automatic login stopped: ${OBSTACLES[relogin.outcome] ?? relogin.outcome}.`);
+  }
+  ezpassSessionEl.textContent = lines.join(" ");
   if (stored.tollsMonths) tollsMonthsEl.value = String(stored.tollsMonths);
   if (stored.apiBase) apiBaseEl.value = String(stored.apiBase);
   if (stored.tollsToken) tollsTokenEl.value = String(stored.tollsToken);
@@ -412,6 +425,13 @@ saveSettingsBtn.addEventListener("click", async () => {
     apiBase: apiBaseEl.value.trim(),
     tollsToken: tollsTokenEl.value.trim(),
   });
+  // Ticking it again after the site refused the saved password is the owner
+  // saying the password is fixed, so the refusal is forgotten.
+  const before = await chrome.storage.local.get(["ezpassAutoRelogin"]);
+  if (autoReloginEl.checked && before.ezpassAutoRelogin !== true) {
+    await chrome.storage.local.remove("ezpassReloginRejected");
+  }
+  await chrome.storage.local.set({ ezpassAutoRelogin: autoReloginEl.checked });
   // Blank means "the default", which is the absence of the key — undefined
   // would be dropped and leave the old number in place.
   const months = Number(tollsMonthsEl.value);

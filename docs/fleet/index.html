@@ -119,10 +119,10 @@
   .empty{padding:40px 20px;text-align:center;color:var(--muted);font-size:14px;line-height:1.5}
   .err{margin:12px 20px;padding:12px 14px;border-radius:var(--u-radius-md);background:var(--u-err-bg);
        border:1px solid var(--u-err-line);color:var(--red);font-size:13px;line-height:1.45}
-  .where-btn{align-self:flex-start;margin-bottom:var(--u-space-1);font:inherit;font-size:12px;font-weight:600;color:var(--green);
+  .where-btn,.plan-btn{align-self:flex-start;margin-bottom:var(--u-space-1);font:inherit;font-size:12px;font-weight:600;color:var(--green);
        background:none;border:1px solid var(--u-ok-line);border-radius:var(--u-radius-md);padding:7px 12px;cursor:pointer}
-  .where-btn:hover{background:var(--u-ok-bg)}
-  .where-btn:disabled{opacity:.5;cursor:default}
+  .where-btn:hover,.plan-btn:hover{background:var(--u-ok-bg)}
+  .where-btn:disabled,.plan-btn:disabled{opacity:.5;cursor:default}
   .spots{display:flex;flex-direction:column;gap:7px}
   .spots h2{font-family:var(--mono);font-size:10.5px;letter-spacing:.13em;
        text-transform:uppercase;color:var(--green);font-weight:600;padding:2px}
@@ -525,7 +525,7 @@
       spotsHtml(v) +
       (lastDone ? '<button class="undo" data-undo="' + esc(lastDone) + '">Undo that</button>' : "") +
       guestNotesHtml(v) + note +
-      (visitPlan ? "" : '<button class="where-btn" data-visits>Plan visits</button>') +
+      (visitPlan ? "" : '<button class="plan-btn" data-visits>Plan visits</button>') +
       visitsHtml();
 
     Array.prototype.forEach.call(body.querySelectorAll(".chip"), function (el) {

@@ -28,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from turonomics_api.db.base import get_session
-from turonomics_api.db.models import PushSubscription
+from turonomics_api.db.models import PushSubscription, User
 from turonomics_api.notify import webpush
 from turonomics_api.notify.alerts import Alert
 from turonomics_api.settings import site_url
@@ -51,6 +51,10 @@ class SubscribeRequest(BaseModel):
     # ``subscription.toJSON()`` without reshaping it.
     keys: dict[str, str]
     label: str | None = Field(default=None, max_length=120)
+    # Whose device this is, for a contractor's: the fleet page sends it when it
+    # was opened from that person's own link. Left out, the device is the
+    # operator's and hears everything.
+    person_id: uuid.UUID | None = None
 
 
 class SubscribeResponse(BaseModel):
@@ -108,6 +112,13 @@ def subscribe(
         # would accept the request and then fail silently at every send.
         raise HTTPException(422, "subscription is missing p256dh or auth")
 
+    if body.person_id is not None:
+        person = session.get(User, body.person_id)
+        if person is None or not person.is_active:
+            # Refused rather than stored as the operator's: a contractor's
+            # phone must not start hearing everything over a stale link.
+            raise HTTPException(404, "no such person to subscribe as")
+
     existing = session.scalar(
         select(PushSubscription).where(PushSubscription.endpoint == body.endpoint)
     )
@@ -117,6 +128,10 @@ def subscribe(
         existing.p256dh = p256dh
         existing.auth = auth
         existing.failures = 0
+        if body.person_id is not None:
+            # Only ever set here, never cleared: a key rotation re-subscribes
+            # without the link, and must not turn the device into the operator's.
+            existing.user_id = body.person_id
         if body.label or user_agent:
             existing.label = body.label or _label(user_agent)
         session.commit()
@@ -127,6 +142,7 @@ def subscribe(
         p256dh=p256dh,
         auth=auth,
         label=body.label or _label(user_agent),
+        user_id=body.person_id,
     )
     session.add(row)
     session.commit()
@@ -176,6 +192,7 @@ def test(
             body=f"Alerts are working. Sent at {stamp} UTC.",
             url=site_url(),
         ),
+        everyone=True,
     )
     session.commit()
     return TestResponse(sent=delivery.sent, removed=delivery.removed, failed=delivery.failed)

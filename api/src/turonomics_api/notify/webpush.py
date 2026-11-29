@@ -1,17 +1,19 @@
-"""Deliver an alert to every browser that subscribed.
+"""Deliver an alert to the browsers of whoever it is for.
 
 A push service is a relay with opinions: it accepts an encrypted blob for one
 subscription, holds it for the TTL, and tells you — via the status code — when
 a subscription is gone for good. Acting on that last part is what keeps this
 from accumulating dead endpoints and reporting failures forever.
 
-Nothing here knows what an alert *means*; see ``notify.alerts`` for that.
+Nothing here knows what an alert *means*; see ``notify.alerts`` for that. It
+is told who the alert is for and works out which devices that is.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -93,10 +95,45 @@ def payload_for(alert: Alert) -> bytes:
     return body
 
 
+def recipients(
+    session: Session, recipient_id: uuid.UUID | None, *, everyone: bool = False
+) -> list[PushSubscription]:
+    """The devices an alert for this person goes to.
+
+    A subscription with no person is the operator's. An alert for nobody in
+    particular goes to those, and so does one for a person who has no device
+    of their own: the alternative is that it reaches no one, and the operator
+    is who would have to chase it anyway. That is also why assigning a task to
+    the operator works before they have tied a device to their own name.
+
+    A contractor's devices get only what is addressed to that contractor.
+    """
+    if everyone:
+        return list(session.scalars(select(PushSubscription)).all())
+    if recipient_id is not None:
+        own = list(session.scalars(
+            select(PushSubscription).where(PushSubscription.user_id == recipient_id)
+        ).all())
+        if own:
+            return own
+    return list(session.scalars(
+        select(PushSubscription).where(PushSubscription.user_id.is_(None))
+    ).all())
+
+
 def send(
-    session: Session, alert: Alert, *, http: httpx.Client | None = None, now: datetime | None = None
+    session: Session,
+    alert: Alert,
+    *,
+    http: httpx.Client | None = None,
+    now: datetime | None = None,
+    everyone: bool = False,
 ) -> Delivery:
-    """Post one alert to every live subscription. Never raises on a bad endpoint."""
+    """Post one alert to its recipient's live subscriptions.
+
+    ``everyone`` is for the wire test, which is about devices and not about
+    anybody's work. Never raises on a bad endpoint.
+    """
     encoded = vapid_private_key()
     if encoded is None:
         raise NotConfigured("VAPID_PRIVATE_KEY is not set")
@@ -107,7 +144,7 @@ def send(
     client = http or httpx.Client(timeout=15.0)
     result = Delivery()
 
-    for subscription in session.scalars(select(PushSubscription)).all():
+    for subscription in recipients(session, alert.recipient_id, everyone=everyone):
         try:
             body = encrypt(
                 payload,

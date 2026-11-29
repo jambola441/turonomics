@@ -26,6 +26,12 @@ cannot waits for a person.
   removing one typed in wrongly (it reports what it removed, so it can be
   recorded again), and marking its tolls paid back by the guest, which can be
   taken back. None of these reach Turo, and Turo's own rentals are refused.
+* Car tasks typed in: adding one ("clean Jerry before the 4pm pickup"), giving
+  any open task to a person or to nobody, and taking a typed-in one back out
+  (it reports add_task's arguments to put it back). The person a task is given
+  to is told once, by a notification to their own devices; that is the one
+  thing here that reaches anyone, and it reaches only people the operator has
+  added as someone to give tasks to.
 * Filed directly, by the operator's decision: a rental's toll reimbursement,
   through the same ledger check as the site's File button, and only once the
   E-ZPass data reaches past the trip (see ``tool_file_toll_invoice``).
@@ -84,8 +90,15 @@ INSTRUCTIONS = (
     "start from next_to_file, and refresh E-ZPass first with read_ezpass if the newest "
     "crossings are old. propose_filing instead puts a rental in front of the operator "
     "on the invoices page for them to file. fleet shows each car, where it is parked and its "
-    "tasks; confirm_parking, complete_task, reopen_task and mark_charge_checked change "
-    "the books directly and can be undone. pull_from_turo and read_ezpass ask the "
+    "tasks, each with its kind, when it is due and who it is assigned to; confirm_parking, "
+    "complete_task, reopen_task and mark_charge_checked change "
+    "the books directly and can be undone. add_task puts a task on a car (clean, "
+    "maintenance, fuel, turnaround) with an optional due time and assignee; calling it "
+    "twice makes two tasks, so look at fleet first. remove_task takes back one typed in "
+    "wrongly and returns add_task's arguments; tasks the books worked out cannot be "
+    "removed. assign_task gives any open task to a person, or to nobody. The assignee is "
+    "notified on their own devices, once per task. people lists who can be assigned; "
+    "add_person and remove_person change that list. pull_from_turo and read_ezpass ask the "
     "operator's browser extension to refresh the data; they only read. "
     "read_turo_setting and change_turo_setting read and change Turo's own listing and "
     "account settings (guest instructions, description, extras, trip rules, business "
@@ -595,6 +608,170 @@ def tool_reopen_task(session: Session, auth: str, args: dict[str, Any]) -> dict[
     return _not_found(lambda: reopen_task(task, session, authorization=auth))
 
 
+# ---------------------------------------------------------------------------
+# Car tasks typed in, and who they are given to
+# ---------------------------------------------------------------------------
+# Every other task is worked out by a module. These are the ones somebody
+# asked for, and the people they can be handed to.
+# They go straight to ``hand_tasks`` rather than through a route function:
+# the site has no form for any of this, and the token was checked on the way
+# in to this endpoint, which answers nothing without it.
+
+
+def _text(value: Any, name: str, what: str, *, required: bool = True) -> str | None:
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise _ToolError(f"{name} is {what}")
+    return value
+
+
+def _task_view(session: Session, task: Any) -> dict[str, Any]:
+    from turonomics_api.db.models import MANUAL_TASK_SOURCE, User, Vehicle
+    from turonomics_api.settings import fleet_timezone
+
+    car = session.get(Vehicle, task.vehicle_id)
+    person = session.get(User, task.owner_id) if task.owner_id else None
+    return {
+        "task_id": str(task.id),
+        "vehicle": car.nickname if car else None,
+        "kind": str(task.kind),
+        "title": task.title,
+        "detail": task.detail,
+        # In the fleet's own zone, whatever zone the database handed it back
+        # in: this is read by someone thinking in New York time.
+        "due_by": task.due_by.astimezone(fleet_timezone()).isoformat() if task.due_by else None,
+        "state": str(task.state),
+        "assignee": person.display_name if person else None,
+        "by_hand": task.source_kind == MANUAL_TASK_SOURCE,
+    }
+
+
+def tool_add_task(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api import hand_tasks
+
+    vehicle = _text(args.get("vehicle"), "vehicle", "the car's nickname, as fleet names it")
+    kind = _text(args.get("kind"), "kind",
+                 "one of: " + ", ".join(str(k) for k in hand_tasks.HAND_KINDS))
+    title = _text(args.get("title"), "title", "the task in a few words, like 'Clean Jerry'")
+    detail = _text(args.get("detail"), "detail", "anything more to say, as a string",
+                   required=False)
+    assignee = _text(args.get("assignee"), "assignee", "a person's name, as people lists them",
+                     required=False)
+    due = _when(args["due_by"], "due_by") if args.get("due_by") is not None else None
+    assert vehicle is not None and kind is not None and title is not None
+    try:
+        task = hand_tasks.add_task(session, vehicle=vehicle, kind=kind.strip().lower(),
+                                   title=title, detail=detail, due_by=due, assignee=assignee)
+    except hand_tasks.Refused as exc:
+        raise _ToolError(str(exc)) from exc
+    return {
+        "task": _task_view(session, task),
+        "notification": hand_tasks.tell_assignee(session, task),
+        "next": "remove_task with this task_id takes it back out; assign_task changes "
+                "who has it.",
+    }
+
+
+def tool_assign_task(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api import hand_tasks
+
+    task_id = _uuid(args.get("task_id"), "task_id")
+    if "assignee" not in args:
+        raise _ToolError("assignee is a person's name, or null to unassign")
+    assignee = _text(args["assignee"], "assignee", "a person's name, or null to unassign",
+                     required=False)
+    try:
+        task = hand_tasks.assign(session, task_id, assignee)
+    except hand_tasks.Refused as exc:
+        raise _ToolError(str(exc)) from exc
+    return {
+        "task": _task_view(session, task),
+        "notification": hand_tasks.tell_assignee(session, task),
+    }
+
+
+def tool_remove_task(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api import hand_tasks
+
+    task_id = _uuid(args.get("task_id"), "task_id")
+    try:
+        task = hand_tasks.cancel(session, task_id)
+    except hand_tasks.Refused as exc:
+        raise _ToolError(str(exc)) from exc
+    removed = _task_view(session, task)
+    # Exactly add_task's arguments, so putting it back is one call.
+    re_add = {key: removed[key] for key in ("vehicle", "kind", "title", "detail", "due_by",
+                                            "assignee") if removed[key] is not None}
+    return {
+        "removed": removed,
+        "re_add": re_add,
+        "next": "add_task with re_add puts it back under a new task_id. Its assignee was "
+                "not told it was removed.",
+    }
+
+
+def _person_view(person: Any, devices: int, open_tasks: int) -> dict[str, Any]:
+    from urllib.parse import urlencode
+
+    from turonomics_api.settings import site_url
+
+    base = site_url()
+    joiner = "&" if "?" in base else "?"
+    return {
+        "name": person.display_name,
+        "open_tasks": open_tasks,
+        "devices": devices,
+        # Opened on that person's phone, the fleet page's Enable alerts button
+        # ties the phone to them.
+        "alerts_link": f"{base}{joiner}{urlencode({'me': str(person.id)})}",
+    }
+
+
+def tool_people(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api import hand_tasks
+
+    devices = hand_tasks.device_counts(session)
+    held = hand_tasks.open_task_counts(session)
+    return {"people": [_person_view(p, devices.get(p.id, 0), held.get(p.id, 0))
+                       for p in hand_tasks.people(session)]}
+
+
+def tool_add_person(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api import hand_tasks
+
+    name = _text(args.get("name"), "name", "what to call them, as it should read on a task")
+    assert name is not None
+    try:
+        person, created = hand_tasks.add_person(session, name)
+    except hand_tasks.Refused as exc:
+        raise _ToolError(str(exc)) from exc
+    devices = hand_tasks.device_counts(session).get(person.id, 0)
+    held = hand_tasks.open_task_counts(session).get(person.id, 0)
+    return {
+        "person": _person_view(person, devices, held),
+        "added": created,
+        "next": "remove_person with this name takes them off the list. Until they open "
+                "alerts_link on their phone and enable alerts, what is assigned to them "
+                "goes to the operator's devices.",
+    }
+
+
+def tool_remove_person(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api import hand_tasks
+
+    name = _text(args.get("name"), "name", "the person's name, as people lists them")
+    assert name is not None
+    try:
+        person = hand_tasks.remove_person(session, name)
+    except hand_tasks.Refused as exc:
+        raise _ToolError(str(exc)) from exc
+    return {
+        "removed": person.display_name,
+        "next": "add_person with the same name puts them back, with their devices.",
+    }
+
+
 def tool_mark_charge_checked(
     session: Session, auth: str, args: dict[str, Any]
 ) -> dict[str, Any]:
@@ -993,7 +1170,9 @@ TOOLS: dict[str, tuple[Tool, dict[str, Any]]] = {
         "description": (
             "Each car now: where it is, fuel, who has it, where it is parked with the "
             "street-cleaning options (each a segment_side_id) and the deadline once a side "
-            "is confirmed, and its open tasks (each a task_id)."
+            "is confirmed, and its open tasks: each a task_id, with its kind, when it is "
+            "due, who it is assigned to (null is the operator) and whether it was typed in "
+            "(by_hand) or worked out by the books."
         ),
         "inputSchema": _schema({}),
     }),
@@ -1021,6 +1200,94 @@ TOOLS: dict[str, tuple[Tool, dict[str, Any]]] = {
         "title": "Put a task back",
         "description": "Reopen a task that was ticked done by mistake.",
         "inputSchema": _schema({"task_id": {"type": "string"}}, ["task_id"]),
+        "annotations": WRITES,
+    }),
+    "add_task": (tool_add_task, {
+        "title": "Add a car task",
+        "description": (
+            "Put a task on a car's run sheet, like 'Clean Jerry' due before a 4pm pickup, "
+            "and optionally give it to someone. It shows on the fleet page with the car's "
+            "other tasks and takes the same deadline alerts. An assignee is notified on "
+            "their own devices at once (the operator's, while they have none of their own). "
+            "Times are ISO with an offset, or New York local time when given without one; a "
+            "time already past is refused. Calling it twice makes two tasks, so look at "
+            "fleet first. remove_task undoes it."
+        ),
+        "inputSchema": _schema({
+            "vehicle": {"type": "string",
+                        "description": "The car's nickname (Jerry, Jolene, Jimmy, Bubba...)."},
+            "kind": {"type": "string",
+                     "enum": ["clean", "maintenance", "fuel", "turnaround"]},
+            "title": {"type": "string",
+                      "description": "The task in a few words, naming the car: 'Clean Jerry'."},
+            "detail": {"type": "string", "description": "Anything more the person needs."},
+            "due_by": {"type": "string", "description": "When it has to be done by."},
+            "assignee": {"type": "string",
+                         "description": "A person's name, from people. Omit for the operator."},
+        }, ["vehicle", "kind", "title"]),
+        "annotations": {**WRITES, "idempotentHint": False},
+    }),
+    "assign_task": (tool_assign_task, {
+        "title": "Give a task to someone",
+        "description": (
+            "Assign an open task to a person, or to nobody with assignee: null, which "
+            "makes it the operator's again. Any task in fleet can be assigned, typed in or "
+            "not. The person is notified on their own devices once per task: assigning it "
+            "to them again says nothing. Its deadline alerts then go to them instead of "
+            "the operator. Assigning to someone else, or null, undoes it."
+        ),
+        "inputSchema": _schema({
+            "task_id": {"type": "string", "description": "From fleet or add_task."},
+            "assignee": {"type": ["string", "null"],
+                         "description": "A person's name, from people, or null to unassign."},
+        }, ["task_id", "assignee"]),
+        "annotations": WRITES,
+    }),
+    "remove_task": (tool_remove_task, {
+        "title": "Remove a typed-in task",
+        "description": (
+            "Take a task added with add_task back out when it was typed in wrongly. It "
+            "leaves the run sheet and its alerts stop. Refused for a task the books worked "
+            "out (a street-cleaning move, a turnaround after a rental): tick those off with "
+            "complete_task. Returns what was removed and re_add, add_task's arguments to "
+            "put it back (under a new task_id)."
+        ),
+        "inputSchema": _schema({
+            "task_id": {"type": "string", "description": "From fleet or add_task."},
+        }, ["task_id"]),
+        "annotations": {**WRITES, "destructiveHint": True},
+    }),
+    "people": (tool_people, {
+        "title": "Who can be given a task",
+        "description": (
+            "The people a task can be assigned to, by name: how many open tasks each has, "
+            "how many devices get their alerts, and alerts_link, the page to open on their "
+            "phone to enable alerts as them."
+        ),
+        "inputSchema": _schema({}),
+    }),
+    "add_person": (tool_add_person, {
+        "title": "Add someone to give tasks to",
+        "description": (
+            "Add a person tasks can be assigned to, by name only. It gives them no access "
+            "to the site or the books. Adding a name already there changes nothing and "
+            "returns that person. remove_person undoes it."
+        ),
+        "inputSchema": _schema({
+            "name": {"type": "string", "description": "What to call them on a task."},
+        }, ["name"]),
+        "annotations": WRITES,
+    }),
+    "remove_person": (tool_remove_person, {
+        "title": "Stop offering someone as an assignee",
+        "description": (
+            "Take a person off the list people gives. Refused while they have open tasks: "
+            "reassign those first. Their finished tasks keep their name, and add_person "
+            "with the same name puts them back."
+        ),
+        "inputSchema": _schema({
+            "name": {"type": "string", "description": "From people."},
+        }, ["name"]),
         "annotations": WRITES,
     }),
     "mark_charge_checked": (tool_mark_charge_checked, {

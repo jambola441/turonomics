@@ -18,12 +18,14 @@ from sqlalchemy.orm import Session
 
 from turonomics_api.db.base import get_session
 from turonomics_api.db.models import (
+    MANUAL_TASK_SOURCE,
     GuestMessage,
     ParkingSession,
     StreetSegmentSide,
     Task,
     TaskState,
     TelemetryEvent,
+    User,
     Vehicle,
 )
 from turonomics_api.ingest.parking import SEARCH_RADIUS_M, confirm_side, resolve_side
@@ -82,6 +84,10 @@ class TaskItem(BaseModel):
     detail: str | None = None
     due_by: datetime | None = None
     location_label: str | None = None
+    # Who it is given to, by name. None is the operator's own.
+    assignee: str | None = None
+    # Typed in by a person or an agent rather than worked out by a module.
+    by_hand: bool = False
 
 
 class GuestNote(BaseModel):
@@ -181,8 +187,11 @@ def _open_tasks(session: Session, vehicle_id: uuid.UUID) -> list[TaskItem]:
     is not the operator's to move, and showing the obligation anyway is how a
     run sheet stops being a list of things that are actually true.
     """
-    rows = session.scalars(
-        select(Task)
+    # The assignee's name comes with the task in one query. A lazy load per
+    # task would be a query per row on the page that is polled every minute.
+    rows = session.execute(
+        select(Task, User.display_name)
+        .outerjoin(User, User.id == Task.owner_id)
         .where(Task.vehicle_id == vehicle_id, Task.state == TaskState.open)
         # Nulls last: a task with a deadline outranks one without, and Postgres
         # sorts NULL first on ASC unless told otherwise.
@@ -196,8 +205,10 @@ def _open_tasks(session: Session, vehicle_id: uuid.UUID) -> list[TaskItem]:
             detail=t.detail,
             due_by=t.due_by,
             location_label=t.location_label,
+            assignee=assignee,
+            by_hand=t.source_kind == MANUAL_TASK_SOURCE,
         )
-        for t in rows
+        for t, assignee in rows
     ]
 
 

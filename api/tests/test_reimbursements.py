@@ -169,6 +169,18 @@ def jerry(session):
     return car
 
 
+@pytest.fixture(autouse=True)
+def _inside_the_filing_window(monkeypatch):
+    """Keep this file's rentals inside Turo's filing window whatever today is.
+
+    The dates here are fixed around ``NOW`` while the endpoints read the real
+    clock, so the rental's 90 days ran out on a real day (2026-11-25) and the
+    tests that ask for the next draft began to fail without anything changing.
+    None of them is about the window; ``test_invoices`` covers that.
+    """
+    monkeypatch.setenv("TOLL_FILING_WINDOW_DAYS", "36500")
+
+
 @pytest.fixture()
 def trip(session, jerry):
     row = Trip(

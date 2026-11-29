@@ -9,6 +9,10 @@ fleet before any key exists.
 
 A task's deadline stays true for hours, so an alert is pinned to a *stage* of
 its approach rather than to the condition. Each stage fires once.
+
+Who an alert is for is decided here too: ``Alert.recipient_id`` is the task's
+assignee, or nobody in particular, which means the operator. Which devices that
+comes to is delivery's business; see ``notify.webpush``.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from urllib.parse import urlencode
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from turonomics_api.db.models import Task, TaskState, Vehicle
+from turonomics_api.db.models import Task, TaskState, User, Vehicle
 from turonomics_api.settings import asp_alert_lead_minutes, fleet_timezone, site_url
 
 # A deadline that passed a week ago is history, not an alert. The window only
@@ -44,6 +48,9 @@ class Alert:
     # Push services treat this as a hint about waking the device. A move
     # deadline is worth waking a phone for; nothing else here is.
     urgent: bool = False
+    # The person this is for: the task's assignee. None is the operator, as
+    # every alert was before a task could be given to anyone.
+    recipient_id: uuid.UUID | None = None
 
 
 def _stage(task: Task, *, now: datetime, leads: list[int]) -> str | None:
@@ -122,7 +129,70 @@ def alert_for(task: Task, vehicle: Vehicle, *, now: datetime, leads: list[int]) 
         url=_url(vehicle.id),
         task_id=task.id,
         urgent=urgent,
+        recipient_id=task.owner_id,
     )
+
+
+def _due_phrase(due: datetime, *, now: datetime) -> str:
+    """A deadline the way it is said aloud: "3pm", "3:30pm", "Tue 9am"."""
+    zone = fleet_timezone()
+    local = due.astimezone(zone)
+    clock = local.strftime("%-I%p" if local.minute == 0 else "%-I:%M%p").lower()
+    if local.date() == now.astimezone(zone).date():
+        return clock
+    return f"{local.strftime('%a')} {clock}"
+
+
+def assignment_alert(task: Task, vehicle: Vehicle, assignee: User, *, now: datetime) -> Alert:
+    """What to tell someone who has just been given a task: "Clean Jerry — due 3pm".
+
+    Keyed on the task and the person and nothing else, so it is said once per
+    person per task. Assigning it to the same person again says nothing, and
+    neither does handing it away and back: they were told, and the deadline
+    alerts follow the task to whoever holds it.
+    """
+    # A hand-written title usually names the car already ("Clean Jerry"); one
+    # that does not gets the name put in front, as the deadline alerts do.
+    headline = task.title
+    if vehicle.nickname.lower() not in headline.lower():
+        headline = f"{vehicle.nickname}: {headline}"
+    if task.due_by is not None:
+        due = task.due_by if task.due_by.tzinfo else task.due_by.replace(tzinfo=UTC)
+        headline = f"{headline} — due {_due_phrase(due, now=now)}"
+    # The name is in the body because an assignee with no device of their own
+    # is told through the operator's, and the operator needs to know whose it is.
+    pieces = [f"Assigned to {assignee.display_name or 'you'}"]
+    if task.location_label:
+        pieces.append(task.location_label)
+    if task.detail:
+        pieces.append(task.detail)
+    return Alert(
+        dedupe_key=f"task:{task.id}:assigned:{assignee.id}",
+        title=headline,
+        body=" — ".join(pieces),
+        url=_url(vehicle.id),
+        task_id=task.id,
+        recipient_id=assignee.id,
+    )
+
+
+def assignments_due(session: Session, *, now: datetime | None = None) -> list[Alert]:
+    """An assignment alert for every open task that has an assignee.
+
+    All of them, every time, the same way ``alerts_due`` repeats a deadline
+    that is still approaching: the dispatcher remembers which have been said.
+    That is what lets an assignment that could not be delivered when it was
+    made go out on the next poll instead of never.
+    """
+    now = now or datetime.now(UTC)
+    rows = session.execute(
+        select(Task, Vehicle, User)
+        .join(Vehicle, Vehicle.id == Task.vehicle_id)
+        .join(User, User.id == Task.owner_id)
+        .where(Task.state == TaskState.open, User.is_active.is_(True))
+        .order_by(Task.created_at)
+    ).all()
+    return [assignment_alert(task, vehicle, user, now=now) for task, vehicle, user in rows]
 
 
 def alerts_due(session: Session, *, now: datetime | None = None) -> list[Alert]:
@@ -146,4 +216,5 @@ def alerts_due(session: Session, *, now: datetime | None = None) -> list[Alert]:
         .order_by(Task.due_by)
     ).all()
     found = [alert_for(task, vehicle, now=now, leads=leads) for task, vehicle in rows]
-    return [alert for alert in found if alert is not None]
+    deadlines = [alert for alert in found if alert is not None]
+    return deadlines + assignments_due(session, now=now)

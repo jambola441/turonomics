@@ -87,6 +87,12 @@ class TaskKind(enum.StrEnum):
     message = "message"
     maintenance = "maintenance"
     fuel = "fuel"
+    clean = "clean"
+
+
+# ``Task.source_kind`` for a task somebody typed in, as opposed to one a module
+# worked out. Only these can be taken back out by hand.
+MANUAL_TASK_SOURCE = "manual"
 
 
 class TaskState(enum.StrEnum):
@@ -115,12 +121,23 @@ class TripSource(enum.StrEnum):
 
 
 class User(Base):
-    """An operator. One today; the model does not assume that."""
+    """Someone who does work on the fleet: the operator, or a contractor.
+
+    A row here is a name a task can be assigned to and a set of devices to
+    tell. It is not a login. Nothing authenticates against this table, and if
+    sign-in ever arrives it has to be granted by something said on purpose
+    (``google_sub``, a role), never by the row existing, because the person who
+    cleans a car must not get the books by being assignable.
+
+    ``email`` is optional for the same reason: a contractor is known here by
+    ``display_name``, which is what an assignee is matched on, and nothing
+    needs more of them than that.
+    """
 
     __tablename__ = "app_user"
 
     id: Mapped[uuid.UUID] = _uuid_pk()
-    email: Mapped[str] = mapped_column(String(320), unique=True)
+    email: Mapped[str | None] = mapped_column(String(320), unique=True)
     google_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
     display_name: Mapped[str | None] = mapped_column(String(200))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -604,8 +621,9 @@ class Task(Base):
     location = mapped_column(Geography("POINT", srid=4326, spatial_index=False), nullable=True)
     location_label: Mapped[str | None] = mapped_column(String(200))
 
-    # Nullable, and nothing assumes a current user (D7). Assignment becomes a
-    # feature rather than a migration when a helper starts.
+    # Who the task is assigned to. Nullable, and nothing assumes a current
+    # user (D7): unassigned means it is the operator's, as every task was
+    # before there was anyone else to give one to.
     owner_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL")
     )
@@ -613,7 +631,9 @@ class Task(Base):
     suppressed_reason: Mapped[str | None] = mapped_column(String(200))
 
     # What produced this task, so a regenerating module can find its own rows
-    # instead of duplicating them.
+    # instead of duplicating them. A task typed in by a person or an agent is
+    # ``MANUAL_TASK_SOURCE`` with no ``source_id``: nothing regenerates it, and
+    # NULLs never collide in ``uq_task_source``, so two of them are two tasks.
     source_kind: Mapped[str | None] = mapped_column(String(40))
     source_id: Mapped[uuid.UUID | None] = mapped_column()
 
@@ -622,6 +642,7 @@ class Task(Base):
     completed_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id"))
 
     vehicle: Mapped[Vehicle] = relationship(back_populates="tasks")
+    owner: Mapped[User | None] = relationship(foreign_keys=[owner_id])
 
     __table_args__ = (
         UniqueConstraint("source_kind", "source_id", "kind", name="uq_task_source"),
@@ -644,10 +665,13 @@ class PushSubscription(Base):
     the message is encrypted to, so losing them means the subscription can
     still be posted to but never read.
 
-    Note there is no user: this fleet has one operator, and inventing an owner
-    column that is always the same row would be scaffolding for a feature that
-    does not exist. A subscription is a device, and the operator's devices are
-    all of them.
+    ``user_id`` says whose device it is, and null means the operator's. That
+    is the default on purpose: every subscription made before tasks could be
+    assigned is the operator's, and an operator's device hears everything that
+    is not addressed to somebody else's. A contractor's device carries their
+    row and hears only what is assigned to them. The column arrived with the
+    second person; while there was one operator it would have been the same
+    row on every device.
     """
 
     __tablename__ = "push_subscription"
@@ -656,6 +680,13 @@ class PushSubscription(Base):
     endpoint: Mapped[str] = mapped_column(Text, unique=True)
     p256dh: Mapped[str] = mapped_column(String(140))
     auth: Mapped[str] = mapped_column(String(40))
+
+    # Deleting a person deletes their devices' subscriptions with them rather
+    # than nulling this, which would quietly promote a contractor's phone to an
+    # operator's and start sending it everything.
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="CASCADE"), index=True
+    )
 
     # What subscribed, so a dead subscription can be recognised in a log
     # without having to match endpoint strings by eye.

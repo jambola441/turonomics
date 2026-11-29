@@ -147,6 +147,7 @@
   .task .t-title{font-size:14.5px;font-weight:600;letter-spacing:-.005em}
   .task .t-meta{font-family:var(--mono);font-size:11px;color:var(--dim);margin-top:3px}
   .task .t-due{font-weight:600}
+  .task .t-who{font-weight:600;color:var(--text)}
   .task.overdue .t-due{color:var(--red)}
   .task.soon .t-due{color:var(--amber)}
   .undo{align-self:flex-start;font:inherit;font-size:11.5px;color:var(--muted);
@@ -619,7 +620,10 @@
         cls += ms < 0 ? " overdue" : (ms < 3 * 3600 * 1000 ? " soon" : "");
         due = '<span class="t-due">' + esc(until(t.due_by)) + "</span>";
       }
-      var meta = [due, t.location_label ? esc(t.location_label) : "", t.detail ? esc(t.detail) : ""]
+      // Who it was given to, when it was given to anyone. An unassigned task
+      // is the operator's and says nothing, as every task did before.
+      var who = t.assignee ? '<span class="t-who">' + esc(t.assignee) + "</span>" : "";
+      var meta = [due, who, t.location_label ? esc(t.location_label) : "", t.detail ? esc(t.detail) : ""]
         .filter(Boolean).join(" · ");
       return '<button class="' + cls + '" data-task="' + esc(t.id) + '">' +
                '<div class="box"></div>' +
@@ -816,6 +820,26 @@
     document.getElementById("alerts").addEventListener("click", toggleAlerts);
   }
 
+  // Whose device this is. A contractor opens the page from their own link
+  // (?me=<their id>, which the people tool gives), and the id is kept so the
+  // link is only needed once. Without one the device is the operator's and
+  // hears every alert, which is what every device was before.
+  function me() {
+    var id = null;
+    try {
+      id = new URLSearchParams(location.search).get("me");
+      if (id) localStorage.setItem("turonomics.me", id);
+      else id = localStorage.getItem("turonomics.me");
+    } catch (e) { /* private mode: the link still works for this visit */ }
+    return id || null;
+  }
+
+  function subscriptionBody(sub) {
+    var body = sub.toJSON(), id = me();
+    if (id) body.person_id = id;
+    return body;
+  }
+
   function toggleAlerts() {
     if (document.getElementById("alerts").dataset.state === "on") return disableAlerts();
     setBell("off", "Enabling\u2026", true);
@@ -846,7 +870,7 @@
         return fetch(API + "/api/push/subscribe", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(sub.toJSON())
+          body: JSON.stringify(subscriptionBody(sub))
         }).then(function (r) {
           if (!r.ok) throw new Error("HTTP " + r.status);
           setBell("on", "Alerts on", false);

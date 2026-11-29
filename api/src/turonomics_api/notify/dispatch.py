@@ -63,31 +63,7 @@ def dispatch(
 
     result.considered = len(due)
     for alert in due:
-        if _already_sent(session, alert):
-            result.already_sent += 1
-            continue
-
-        if not webpush.configured():
-            # Logged at info, in full. This is the state the app is in until
-            # VAPID_PRIVATE_KEY is set, and a silent no-op would make "push is
-            # not configured" indistinguishable from "nothing is due".
-            log.info("alert (no channel configured): %s — %s", alert.title, alert.body)
-            session.add(_record(alert, channel=LOG_ONLY, delivered=0, now=now))
-            result.sent += 1
-            continue
-
-        delivery = webpush.send(session, alert, http=http, now=now)
-        result.subscriptions_dropped += delivery.removed
-        if delivery.sent == 0 and delivery.failed:
-            # Every attempt failed, and none of them permanently. Not recorded,
-            # so the next poll tries again — recording it here would discard
-            # the alert over a push service having a bad minute.
-            result.retrying += 1
-            log.warning("alert not delivered, will retry: %s (%s)", alert.title, delivery.summary())
-            continue
-        session.add(_record(alert, channel=webpush.NAME, delivered=delivery.sent, now=now))
-        result.sent += 1
-        log.info("alert sent: %s — %s", alert.title, delivery.summary())
+        send_once(session, alert, result, now=now, http=http)
 
     # Logged unconditionally, even when nothing was due. A dispatcher that
     # reports nothing when it found nothing is indistinguishable from one that
@@ -96,6 +72,53 @@ def dispatch(
     # answer; silence is not.
     log.info("alerts: %s", result.summary())
     return result
+
+
+def send_once(
+    session: Session,
+    alert: Alert,
+    result: DispatchResult,
+    *,
+    now: datetime,
+    http: httpx.Client | None = None,
+) -> None:
+    """Deliver one alert unless it has been said already, and remember it.
+
+    The poll calls this for everything due; assigning a task calls it for that
+    one alert, so the assignee hears now rather than at the next poll. Adds to
+    the session and leaves the commit to the caller.
+    """
+    if _already_sent(session, alert):
+        result.already_sent += 1
+        return
+
+    if not webpush.configured():
+        # Logged at info, in full. This is the state the app is in until
+        # VAPID_PRIVATE_KEY is set, and a silent no-op would make "push is
+        # not configured" indistinguishable from "nothing is due".
+        log.info("alert (no channel configured): %s — %s", alert.title, alert.body)
+        session.add(_record(alert, channel=LOG_ONLY, delivered=0, now=now))
+        result.sent += 1
+        return
+
+    # THE SECOND-CHANNEL SEAM. Web push is the only channel, so this is one
+    # call. A contractor outside the app (SMS, WhatsApp, email) would be
+    # reached here: choose the channel from the recipient, send, and record
+    # that channel's name below. Nothing above or below needs to change.
+    delivery = webpush.send(session, alert, http=http, now=now)
+    result.subscriptions_dropped += delivery.removed
+    if delivery.sent == 0 and delivery.failed:
+        # Every attempt failed, and none of them permanently. Not recorded,
+        # so the next poll tries again — recording it here would discard
+        # the alert over a push service having a bad minute.
+        result.retrying += 1
+        log.warning("alert not delivered, will retry: %s (%s)", alert.title, delivery.summary())
+        return
+    session.add(_record(alert, channel=webpush.NAME, delivered=delivery.sent, now=now))
+    # Flushed so the same alert met again in this session is seen as sent.
+    session.flush()
+    result.sent += 1
+    log.info("alert sent: %s — %s", alert.title, delivery.summary())
 
 
 def _record(alert: Alert, *, channel: str, delivered: int, now: datetime) -> Notification:

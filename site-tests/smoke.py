@@ -135,6 +135,8 @@ def main() -> int:
             check("every vehicle has a chip", page.locator(".chip").count() == 3)
             check("the selected car has a name", page.locator(".name").count() >= 1)
             check("tasks render", page.locator(".task").count() == 2)
+            check("an assigned task names who has it, and an unassigned one nobody",
+                  page.locator(".task .t-who").all_inner_texts() == ["Sam"])
             check("a guest note renders", page.locator(".note-guest").count() == 1)
             check("the alerts button renders", page.locator("#alerts").count() == 1)
 

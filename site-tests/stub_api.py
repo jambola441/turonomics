@@ -65,7 +65,8 @@ FLEET = {
                  "due_by": _iso(hours=2), "location_label": "Prospect Place — north side"},
                 {"id": "22222222-2222-2222-2222-222222222222", "kind": "fuel",
                  "title": "Top up the tank", "detail": "38% left",
-                 "due_by": None, "location_label": None},
+                 "due_by": None, "location_label": None,
+                 "assignee": "Sam", "by_hand": True},
             ],
             "guest_notes": [
                 {"received_at": _iso(minutes=-18), "guest_name": "Cambria",

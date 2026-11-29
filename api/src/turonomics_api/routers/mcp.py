@@ -35,6 +35,8 @@ cannot waits for a person.
 * Filed directly, by the operator's decision: a rental's toll reimbursement,
   through the same ledger check as the site's File button, and only once the
   E-ZPass data reaches past the trip (see ``tool_file_toll_invoice``).
+* Advised, never done: where to park a car and which tasks share a visit
+  (``parking_advice``, ``plan_visits``) read the books and change nothing.
 * Proposed, never done: a message to a guest is a draft until the operator
   presses Send on the site. There is no tool that sends a message, approves
   anything, or marks money recovered on a Turo rental.
@@ -98,7 +100,13 @@ INSTRUCTIONS = (
     "wrongly and returns add_task's arguments; tasks the books worked out cannot be "
     "removed. assign_task gives any open task to a person, or to nobody. The assignee is "
     "notified on their own devices, once per task. people lists who can be assigned; "
-    "add_person and remove_person change that list. pull_from_turo and read_ezpass ask the "
+    "add_person and remove_person change that list. plan_visits groups every open "
+    "task across the fleet into the fewest trips to the cars, with a time window, "
+    "estimated minutes and the saving over a visit per task; parking_advice ranks the "
+    "street sides near a car by how many times it would have to be moved before its "
+    "next pickup. Both are advice and change nothing; their minutes are configured "
+    "estimates, neither can see whether a space is free, and a car whose side is "
+    "unconfirmed is listed as needs_confirming, not planned around. pull_from_turo and read_ezpass ask the "
     "operator's browser extension to refresh the data; they only read. "
     "read_turo_setting and change_turo_setting read and change Turo's own listing and "
     "account settings (guest instructions, description, extras, trip rules, business "
@@ -772,6 +780,54 @@ def tool_remove_person(session: Session, auth: str, args: dict[str, Any]) -> dic
     }
 
 
+# ---------------------------------------------------------------------------
+# Fewer trips to the cars
+# ---------------------------------------------------------------------------
+# Advice. Neither makes a task, confirms a side or tells anybody anything; the
+# deciding is in ``visits`` and the reading in ``visit_inputs``.
+
+
+def _whole(value: Any, name: str, default: int, least: int, most: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or not least <= value <= most:
+        raise _ToolError(f"{name} is a whole number from {least} to {most}")
+    return value
+
+
+def tool_parking_advice(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api import visit_inputs, visits
+
+    vehicle = _text(args.get("vehicle"), "vehicle", "the car's nickname, as fleet names it")
+    assert vehicle is not None
+    try:
+        return visit_inputs.parking_advice(
+            session, vehicle=vehicle,
+            horizon_days=_whole(args.get("horizon_days"), "horizon_days",
+                                visits.DEFAULT_HORIZON_DAYS, 1, visit_inputs.MOST_HORIZON_DAYS),
+            radius_m=float(_whole(args.get("radius_m"), "radius_m",
+                                  round(visit_inputs.DEFAULT_RADIUS_M), 50,
+                                  round(visit_inputs.MOST_RADIUS_M))),
+            limit=_limit(args.get("limit"), visit_inputs.DEFAULT_OPTIONS,
+                         visit_inputs.MOST_OPTIONS))
+    except visit_inputs.Refused as exc:
+        raise _ToolError(str(exc)) from exc
+
+
+def tool_plan_visits(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api import visit_inputs
+
+    assignee = _text(args.get("assignee"), "assignee", "a person's name, as people lists them",
+                     required=False)
+    one_person = args.get("one_person", False)
+    if not isinstance(one_person, bool):
+        raise _ToolError("one_person is true or false")
+    try:
+        return visit_inputs.visit_plan(session, assignee=assignee, one_person=one_person)
+    except visit_inputs.Refused as exc:
+        raise _ToolError(str(exc)) from exc
+
+
 def tool_mark_charge_checked(
     session: Session, auth: str, args: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1256,6 +1312,54 @@ TOOLS: dict[str, tuple[Tool, dict[str, Any]]] = {
             "task_id": {"type": "string", "description": "From fleet or add_task."},
         }, ["task_id"]),
         "annotations": {**WRITES, "destructiveHint": True},
+    }),
+    "plan_visits": (tool_plan_visits, {
+        "title": "Plan the visits to the cars",
+        "description": (
+            "Every open task across the fleet (street-cleaning moves, turnaround, fuel, "
+            "clean, maintenance) grouped into the fewest visits, so that each task is "
+            "finished by its due_by and not started before it can be: a car out with a "
+            "guest cannot be touched until it is back. Each visit has a window "
+            "(earliest_start to latest_start), its tasks, the cars, who it is for and "
+            "estimated minutes; totals are compared with baseline, a visit per task, and "
+            "carry a cost when an hourly rate is configured. Tasks given to different "
+            "people are never grouped unless one_person is true. Advice only: it changes "
+            "nothing. The minutes are configured estimates. Cars whose parking side is "
+            "unconfirmed have no move deadline and are listed under needs_confirming "
+            "instead of being planned around; tasks that cannot be done in time at all are "
+            "under blocked."
+        ),
+        "inputSchema": _schema({
+            "assignee": {"type": "string",
+                         "description": "Only the tasks given to this person."},
+            "one_person": {"type": "boolean",
+                           "description": "Plan as if one person did every task, to see "
+                                          "what giving them all to one person would save."},
+        }),
+    }),
+    "parking_advice": (tool_parking_advice, {
+        "title": "Where to park a car",
+        "description": (
+            "The street sides near a car, ranked by how many times it would have to be "
+            "moved for street cleaning before its next pickup (moves_needed), then by how "
+            "long until the first move, then by distance. A side not swept until after the "
+            "next guest collects the car needs no visit at all. With nothing booked the "
+            "horizon is horizon_days (14). For a car out with a guest it is measured from "
+            "where the car was parked before the trip, from when the trip ends. "
+            "staying_put is the side it is on now, when confirmed. Advice only: it changes "
+            "nothing, and it cannot see whether there is a space on any block."
+        ),
+        "inputSchema": _schema({
+            "vehicle": {"type": "string", "description": "The car's nickname, as fleet "
+                                                         "names it."},
+            "horizon_days": {"type": "integer", "minimum": 1, "maximum": 60,
+                             "description": "How far ahead to count moves when no pickup "
+                                            "is booked. Default 14."},
+            "radius_m": {"type": "integer", "minimum": 50, "maximum": 1500,
+                         "description": "How far from the car to look, in metres. "
+                                        "Default 400."},
+            "limit": _LIMIT,
+        }, ["vehicle"]),
     }),
     "people": (tool_people, {
         "title": "Who can be given a task",

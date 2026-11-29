@@ -232,3 +232,99 @@ def overpass_url() -> str:
     request the first time a plaza appears on a filing and none afterwards.
     """
     return os.environ.get("OVERPASS_URL", "").strip() or "https://overpass-api.de/api/interpreter"
+
+
+# ---------------------------------------------------------------------------
+# Visits
+# ---------------------------------------------------------------------------
+# What the visit planner assumes about how long things take. Every figure here
+# is an estimate somebody chose, not a measurement, and the planner says so
+# wherever it reports minutes built from them.
+
+# Minutes on site per task kind. A move includes finding the next space, which
+# is the part nobody can predict; twenty is a round number, not a finding.
+DEFAULT_VISIT_TASK_MINUTES = {
+    "asp_move": 20,
+    "turnaround": 45,
+    "clean": 45,
+    "fuel": 20,
+    "maintenance": 30,
+}
+# A kind with no figure of its own (a message, a trip start).
+DEFAULT_VISIT_OTHER_MINUTES = 15
+# Getting to the cars and home again, once per visit. This is the whole saving
+# of grouping: two tasks in one visit pay it once.
+DEFAULT_VISIT_TRAVEL_MINUTES = 30
+# Walking from one car to the next inside a visit.
+DEFAULT_VISIT_BETWEEN_CARS_MINUTES = 5
+# How far apart two cars can be parked and still be one visit, in a straight
+# line. About a six-minute walk; further and it is a second trip.
+DEFAULT_VISIT_SHARE_METRES = 500.0
+
+
+def _whole(name: str, default: int) -> int:
+    """A whole number of at least zero from the environment, or the default."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(int(raw), 0)
+    except ValueError:
+        return default
+
+
+def visit_task_minutes() -> dict[str, int]:
+    """Estimated minutes on site for each kind of task.
+
+    ``VISIT_TASK_MINUTES="asp_move=15,clean=60"`` overrides the kinds it
+    names and leaves the rest at their defaults. A figure that is not a whole
+    number is dropped rather than read as zero: a task that takes no time
+    would make every visit look free to add to.
+    """
+    minutes = dict(DEFAULT_VISIT_TASK_MINUTES)
+    for kind, raw in parse_pairs(os.environ.get("VISIT_TASK_MINUTES", "")):
+        try:
+            value = int(raw)
+        except ValueError:
+            continue
+        if value > 0:
+            minutes[kind] = value
+    return minutes
+
+
+def visit_travel_minutes() -> int:
+    """Minutes to get to the cars and back, counted once per visit."""
+    return _whole("VISIT_TRAVEL_MINUTES", DEFAULT_VISIT_TRAVEL_MINUTES)
+
+
+def visit_between_cars_minutes() -> int:
+    """Minutes to walk from one car to the next within a visit."""
+    return _whole("VISIT_BETWEEN_CARS_MINUTES", DEFAULT_VISIT_BETWEEN_CARS_MINUTES)
+
+
+def visit_share_metres() -> float:
+    """How far apart two cars may be parked and still share a visit."""
+    raw = os.environ.get("VISIT_SHARE_METRES", "").strip()
+    if not raw:
+        return DEFAULT_VISIT_SHARE_METRES
+    try:
+        return max(float(raw), 0.0)
+    except ValueError:
+        return DEFAULT_VISIT_SHARE_METRES
+
+
+def visit_hourly_rate_cents() -> int | None:
+    """What an hour of somebody's time on a visit costs, or ``None``.
+
+    ``VISIT_HOURLY_RATE=25`` or ``22.50``, in dollars. Unset is a supported
+    state and the default: the planner then reports minutes and no money,
+    rather than pricing the operator's time at a figure nobody gave it.
+    """
+    raw = os.environ.get("VISIT_HOURLY_RATE", "").strip()
+    if not raw:
+        return None
+    try:
+        rate = round(float(raw) * 100)
+    except ValueError:
+        return None
+    return rate if rate > 0 else None

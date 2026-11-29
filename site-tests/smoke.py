@@ -166,6 +166,35 @@ def main() -> int:
                     page.locator(".spots .caveat").count() >= 1,
                 )
 
+            # The visit plan is fetched on demand too, and is about the whole
+            # fleet, whichever car is selected.
+            page.locator("[data-visits]").click()
+            page.wait_for_timeout(600)
+            visits = page.locator(".visits").text_content() or ""
+            check("the visit plan renders each visit", page.locator(".visit").count() == 2)
+            check("the totals are set beside a visit per task",
+                  "2 visits, about 2h 30m, $75.00" in visits
+                  and "instead of 3 visits, about 2h 55m" in visits)
+            check("a late visit says to go now and a timed one gives its window",
+                  page.locator(".visit.late .v-when").count() == 1
+                  and "already late" in (page.locator(".visit.late").text_content() or "")
+                  and "Start from" in (page.locator(".visit:not(.late)").text_content() or ""))
+            check("a visit names its cars, who it is for and its tasks",
+                  "Jimmy, Jolene" in visits and "Sam" in visits
+                  and page.locator(".visit:not(.late) .v-task").count() == 2)
+            check("a car with no confirmed side and a task that cannot be done are said",
+                  page.locator(".visits .v-flag").count() == 2
+                  and "Jade: side of the street not confirmed" in visits
+                  and "Wipers: not planned" in visits)
+            check("the plan says its figures are estimates",
+                  "estimates" in (page.locator(".visits .caveat").text_content() or ""))
+            # A plan is thrown away when what it was built from changes.
+            page.locator(".task").first.click()
+            page.wait_for_timeout(600)
+            check("ticking a task drops the plan and offers to ask again",
+                  page.locator(".visits").count() == 0
+                  and page.locator("[data-visits]").count() == 1)
+
             # Switching cars must not throw on the one with no tracker.
             for index in range(page.locator(".chip").count()):
                 page.locator(".chip").nth(index).click()

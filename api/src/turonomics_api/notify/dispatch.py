@@ -8,7 +8,7 @@ record of what has been said; this module is the thing that consults it.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import httpx
@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from turonomics_api.db.models import Notification
-from turonomics_api.notify import webpush
+from turonomics_api.notify import imessage, webpush
 from turonomics_api.notify.alerts import Alert, alerts_due
 
 log = logging.getLogger("turonomics.notify")
@@ -34,11 +34,17 @@ class DispatchResult:
     already_sent: int = 0
     retrying: int = 0
     subscriptions_dropped: int = 0
+    texts_queued: int = 0
+    texts_pushed_instead: int = 0
+    # Said about a channel choice: that a text was wanted and push went instead.
+    notes: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
         return (
             f"{self.considered} due, {self.sent} sent, {self.already_sent} already sent, "
-            f"{self.retrying} to retry, {self.subscriptions_dropped} subscription(s) dropped"
+            f"{self.retrying} to retry, {self.subscriptions_dropped} subscription(s) dropped, "
+            f"{self.texts_queued} text(s) queued, {self.texts_pushed_instead} unsent text(s) "
+            "pushed instead"
         )
 
 
@@ -60,6 +66,15 @@ def dispatch(
     except Exception as exc:  # noqa: BLE001 - a broken rule must not stop the poll
         log.warning("could not work out which alerts are due: %s", exc)
         return result
+
+    try:
+        # Texts that will not be sent as they stand, pushed instead, before
+        # anything new is decided. In a savepoint, so a failure here undoes
+        # only itself and not what the poll synced before it.
+        with session.begin_nested():
+            result.texts_pushed_instead = imessage.sweep(session, now=now, http=http)
+    except Exception as exc:  # noqa: BLE001 - the deadline alerts still go out
+        log.warning("could not sweep the iMessage outbox: %s", exc)
 
     result.considered = len(due)
     for alert in due:
@@ -92,7 +107,29 @@ def send_once(
         result.already_sent += 1
         return
 
-    if not webpush.configured():
+    route = imessage.route(session, alert, now=now)
+    if route.note:
+        result.notes.append(route.note)
+        log.warning("alert %s: %s", alert.title, route.note)
+    pushing = route.push and webpush.configured()
+
+    # THE SECOND-CHANNEL SEAM. The channel is chosen from the recipient
+    # (``imessage.route``): a person who chose iMessage gets a text queued for
+    # the relay on the Mac, "both" adds a push, and everyone else — the
+    # operator, anyone on push, anyone whose relay is silent — gets push alone.
+    # Whatever went out is recorded below under that channel's name.
+    queued = None
+    if route.text_to is not None:
+        queued = imessage.queue(session, alert, route.text_to, also_pushed=pushing, now=now)
+        result.texts_queued += 1
+
+    if not pushing:
+        if queued is not None:
+            session.add(_record(alert, channel=imessage.NAME, delivered=0, now=now))
+            session.flush()
+            result.sent += 1
+            log.info("alert queued as an iMessage: %s", alert.title)
+            return
         # Logged at info, in full. This is the state the app is in until
         # VAPID_PRIVATE_KEY is set, and a silent no-op would make "push is
         # not configured" indistinguishable from "nothing is due".
@@ -101,20 +138,18 @@ def send_once(
         result.sent += 1
         return
 
-    # THE SECOND-CHANNEL SEAM. Web push is the only channel, so this is one
-    # call. A contractor outside the app (SMS, WhatsApp, email) would be
-    # reached here: choose the channel from the recipient, send, and record
-    # that channel's name below. Nothing above or below needs to change.
     delivery = webpush.send(session, alert, http=http, now=now)
     result.subscriptions_dropped += delivery.removed
-    if delivery.sent == 0 and delivery.failed:
+    if delivery.sent == 0 and delivery.failed and queued is None:
         # Every attempt failed, and none of them permanently. Not recorded,
         # so the next poll tries again — recording it here would discard
-        # the alert over a push service having a bad minute.
+        # the alert over a push service having a bad minute. (With a text
+        # queued beside it the alert has been said, and is recorded.)
         result.retrying += 1
         log.warning("alert not delivered, will retry: %s (%s)", alert.title, delivery.summary())
         return
-    session.add(_record(alert, channel=webpush.NAME, delivered=delivery.sent, now=now))
+    channel = f"{imessage.NAME}+{webpush.NAME}" if queued is not None else webpush.NAME
+    session.add(_record(alert, channel=channel, delivered=delivery.sent, now=now))
     # Flushed so the same alert met again in this session is seen as sent.
     session.flush()
     result.sent += 1

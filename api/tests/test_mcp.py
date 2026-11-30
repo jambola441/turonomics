@@ -172,7 +172,8 @@ WRITERS = {"draft_message", "propose_filing", "confirm_parking", "complete_task"
            "reopen_task", "mark_charge_checked", "pull_from_turo", "read_ezpass",
            "change_turo_setting", "undo_turo_change", "file_toll_invoice",
            "add_rental", "remove_rental", "mark_tolls_recovered",
-           "add_task", "assign_task", "remove_task", "add_person", "remove_person"}
+           "add_task", "assign_task", "remove_task", "add_person", "remove_person",
+           "set_alert_channel", "test_imessage"}
 # Marked destructive: a filing asks a guest for money, and a removed rental or
 # task comes back only under a new id.
 DESTRUCTIVE = {"file_toll_invoice", "remove_rental", "remove_task"}
@@ -185,7 +186,7 @@ def test_only_the_writing_tools_are_listed_as_writing(api_client, token) -> None
         "next_to_file", "ledger", "find_trips", "trip", "tolls", "extension_status",
         "message_drafts", "fleet", "filing_proposals", "read_turo_setting",
         "turo_changes", "tickets", "trip_route", "people", "plan_visits",
-        "parking_advice"} | WRITERS
+        "parking_advice", "imessage_status"} | WRITERS
     for tool in tools:
         assert tool["annotations"]["readOnlyHint"] is (tool["name"] not in WRITERS)
         assert tool["annotations"]["destructiveHint"] is (tool["name"] in DESTRUCTIVE)

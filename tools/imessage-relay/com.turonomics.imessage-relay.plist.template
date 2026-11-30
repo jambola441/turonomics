@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The iMessage relay, run at login and kept running. Copy to
+  ~/Library/LaunchAgents/com.turonomics.imessage-relay.plist and replace the
+  two placeholders: __PYTHON__ (the output of `command -v python3`) and
+  __RELAY__ (the absolute path to relay.py). The token is not in here: it is
+  read from ~/.config/turonomics/imessage-relay-token. See README.md.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.turonomics.imessage-relay</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PYTHON__</string>
+    <string>__RELAY__</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>TURONOMICS_API</key>
+    <string>https://turonomics.onrender.com</string>
+  </dict>
+
+  <!-- Messages can only be driven from the logged-in user's GUI session. -->
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <!-- If it exits (no token, say), wait a minute before starting it again. -->
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+
+  <key>StandardOutPath</key>
+  <string>/tmp/turonomics-imessage-relay.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/turonomics-imessage-relay.log</string>
+</dict>
+</plist>

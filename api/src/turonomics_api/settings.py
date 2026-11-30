@@ -208,6 +208,17 @@ def vapid_private_key() -> str | None:
     return os.environ.get("VAPID_PRIVATE_KEY", "").strip() or None
 
 
+def imessage_relay_token() -> str | None:
+    """The secret the iMessage relay on the Mac Mini sends, or ``None``.
+
+    Its own token rather than ``TOLLS_TOKEN``: what the relay is handed is the
+    text of an alert and the phone number or email of the person it is for,
+    and nothing else should be able to ask for those. Unset means there is no
+    relay: its routes refuse, and every alert goes by push as before.
+    """
+    return os.environ.get("IMESSAGE_RELAY_TOKEN", "").strip() or None
+
+
 def vapid_subject() -> str:
     """Contact of record for the push service, per RFC 8292.
 

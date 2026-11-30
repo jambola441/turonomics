@@ -109,27 +109,38 @@ FLEET = {
 }
 
 SPOTS = {
-    "vehicle_id": VEHICLE_ID,
-    "searched_from": {"lat": 40.6779, "lon": -73.9700, "heading": None,
-                      "reported_at": NOW.isoformat()},
-    "radius_m": 400.0,
-    "spots": [
+    "vehicle": "Jolene",
+    "on_trip_until": None,
+    "horizon": {"from": NOW.isoformat(), "until": _iso(days=3),
+                "reason": "the next pickup"},
+    "measured_from": "where it is parked now",
+    "radius_m": 400,
+    "staying_put": {"segment_side_id": "aaaaaaaa-0000-0000-0000-000000000000",
+                    "street": "PROSPECT PLACE", "side": "north", "between": None,
+                    "distance_m": 3, "moves_needed": 2, "first_move_by": _iso(hours=2),
+                    "next_cleaning": {"starts_at": _iso(hours=2), "ends_at": _iso(hours=3)},
+                    "cleaning_now": False},
+    "options": [
         {"segment_side_id": "aaaaaaaa-0000-0000-0000-000000000001",
-         "street_name": "ST MARKS AVENUE", "side": "south",
-         "distance_m": 212.4, "next_cleaning": _iso(days=3), "fits_van": True,
-         "between": "6 AVENUE to 7 AVENUE"},
+         "street": "ST MARKS AVENUE", "side": "south", "between": "6 AVENUE to 7 AVENUE",
+         "distance_m": 212, "moves_needed": 0, "first_move_by": None,
+         "next_cleaning": {"starts_at": _iso(days=4), "ends_at": _iso(days=4, hours=1)},
+         "cleaning_now": False},
         {"segment_side_id": "aaaaaaaa-0000-0000-0000-000000000002",
-         "street_name": "LINCOLN PLACE", "side": "north",
-         "between": "8 AVENUE to 7 AVENUE",
-         "distance_m": 391.0, "next_cleaning": _iso(days=3), "fits_van": None},
+         "street": "LINCOLN PLACE", "side": "north", "between": "8 AVENUE to 7 AVENUE",
+         "distance_m": 391, "moves_needed": 1, "first_move_by": _iso(days=2),
+         "next_cleaning": {"starts_at": _iso(days=2), "ends_at": _iso(days=2, hours=1)},
+         "cleaning_now": False},
         # Same street, same side, one metre apart — a separate block, not a
         # duplicate. NYC splits a street into a segment per block and the only
         # thing telling these apart is the cross streets.
         {"segment_side_id": "aaaaaaaa-0000-0000-0000-000000000003",
-         "street_name": "LINCOLN PLACE", "side": "north",
-         "between": "PLAZA STREET to 8 AVENUE",
-         "distance_m": 392.0, "next_cleaning": _iso(days=3), "fits_van": None},
+         "street": "LINCOLN PLACE", "side": "north", "between": "PLAZA STREET to 8 AVENUE",
+         "distance_m": 392, "moves_needed": 1, "first_move_by": _iso(days=2),
+         "next_cleaning": {"starts_at": _iso(days=2), "ends_at": _iso(days=2, hours=1)},
+         "cleaning_now": False},
     ],
+    "more": 0,
 }
 
 
@@ -663,7 +674,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authorized(record=False):
                 return
             self._send(VISITS)
-        elif "/spots" in self.path:
+        elif "/parking-advice" in self.path:
             if not self._authorized(record=False):
                 return
             self._send(SPOTS)

@@ -133,6 +133,7 @@
   .spot .s-between{font-family:var(--mono);font-size:10.5px;color:var(--dim);margin-top:2px;
        text-transform:lowercase}
   .spot .s-free{font-family:var(--mono);font-size:11.5px;color:var(--green);margin-top:3px}
+  .spot .s-free.s-moves{color:var(--amber)}
   .spot .s-far{font-family:var(--mono);font-size:11px;color:var(--dim);flex-shrink:0}
   .visits{display:flex;flex-direction:column;gap:7px}
   .visits h2{font-family:var(--mono);font-size:10.5px;letter-spacing:.13em;
@@ -571,31 +572,37 @@
   var spotsFor = {};
 
   function spotsHtml(v) {
-    var found = spotsFor[v.id];
-    if (!found) return "";
+    var advice = spotsFor[v.id];
+    if (!advice) return "";
+    var found = advice.options || [];
+    var head = '<div class="spots"><h2>Where to move it</h2>';
     if (!found.length) {
-      return '<div class="spots"><h2>Where to move it</h2><div class="caveat">' +
+      return head + '<div class="caveat">' +
              "No block within walking distance " +
              "has street-cleaning rules on file, so there is nothing to recommend. " +
              "That is missing data, not an empty street.</div></div>";
     }
-    return '<div class="spots"><h2>Where to move it</h2>' + found.map(function (s) {
-      // until() returns three shapes — "in 45 min", "in 3h 20m", and
-      // "Thu 10:06 AM" — so the prefix has to read correctly in front of all
-      // of them. "next swept" does; "clear until … from now" produced
-      // "clear until Thu 10:06 AM from now".
-      var free = s.next_cleaning
-        ? "next swept " + esc(until(s.next_cleaning))
-        : "no cleaning on file for this block";
+    var h = advice.horizon || {};
+    // What the move counts are counted against, because "0 moves" means
+    // nothing without it: until the next guest collects the car, or a
+    // fortnight when nobody has booked it.
+    var over = h.reason === "the next pickup"
+      ? "Counted until the next pickup, " + esc(until(h.until))
+      : "Nothing booked, so counted over " + esc(String(h.reason || "").replace(/^.*, so /, ""));
+    var here = advice.staying_put;
+    return head + '<div class="caveat">' + over + ".</div>" +
+      (here ? '<div class="caveat">Staying put: ' + esc(movesText(here)) + ".</div>" : "") +
+      found.map(function (s) {
       // The cross streets, because NYC splits a street into a segment per
       // block and two of them can be the same name, side and distance to the
       // metre. Without this they read as a duplicate; with it they are two
       // adjacent stretches of kerb, which is more parking rather than less.
       return '<div class="spot">' +
                '<div style="flex-grow:1;min-width:0">' +
-                 '<div class="s-name">' + esc(s.street_name) + " " + esc(s.side) + "</div>" +
+                 '<div class="s-name">' + esc(s.street) + " " + esc(s.side) + "</div>" +
                  (s.between ? '<div class="s-between">' + esc(s.between) + "</div>" : "") +
-                 '<div class="s-free">' + free + "</div>" +
+                 '<div class="s-free' + (s.moves_needed ? " s-moves" : "") + '">' +
+                   esc(movesText(s)) + "</div>" +
                "</div>" +
                '<div class="s-far">' + Math.round(s.distance_m) + " m</div>" +
              "</div>";
@@ -603,20 +610,40 @@
     // Said every time, not once. The app knows the sweeping schedule and
     // nothing whatsoever about whether there is room at the kerb, and a list
     // that looks like parking advice will be read as parking advice.
-    '<div class="caveat">Ranked by how long each block stays clear. ' +
+    '<div class="caveat">Ranked by how many times the car would have to be moved, ' +
+    "then by how long until the first. " +
     "Whether there is actually a space is not something this can see.</div></div>";
+  }
+
+  // until() returns three shapes ("in 45 min", "in 3h 20m", "Thu 10:06 AM"),
+  // so every prefix here has to read in front of all of them.
+  function movesText(s) {
+    if (s.cleaning_now) return "being swept now";
+    if (!s.moves_needed) {
+      return "no move needed" +
+             (s.next_cleaning ? " \u00b7 next swept " + until(s.next_cleaning.starts_at) : "");
+    }
+    return s.moves_needed + (s.moves_needed === 1 ? " move" : " moves") +
+           " \u00b7 first " + until(s.first_move_by);
   }
 
   function loadSpots(v, el) {
     el.disabled = true;
     el.textContent = "Looking\u2026";
-    fetch(API + "/api/vehicles/" + encodeURIComponent(v.id) + "/spots", { headers: TN.authHeaders() })
+    fetch(API + "/api/vehicles/" + encodeURIComponent(v.id) + "/parking-advice",
+          { headers: TN.authHeaders() })
       .then(function (r) {
-        if (!r.ok) throw new Error("HTTP " + r.status);
+        if (!r.ok) {
+          // A 409 says why in words (no position to measure from), which is
+          // worth more than the status code.
+          return r.json().catch(function () { return {}; }).then(function (b) {
+            throw new Error(b.detail || "HTTP " + r.status);
+          });
+        }
         return r.json();
       })
       .then(function (body) {
-        spotsFor[v.id] = body.spots || [];
+        spotsFor[v.id] = body;
         render();
       })
       .catch(function (e) {

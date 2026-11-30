@@ -161,6 +161,19 @@ def main() -> int:
                     # version of this check failed on a page that was correct.
                     and "PLAZA STREET" in (page.locator(".spots").text_content() or ""),
                 )
+                spots = page.locator(".spots").text_content() or ""
+                check(
+                    "each block says how many moves it would cost, a free one first",
+                    page.locator(".spot .s-free").all_inner_texts()[0].startswith(
+                        "no move needed")
+                    and page.locator(".spot .s-moves").count() == 2
+                    and "1 move · first" in spots,
+                )
+                check(
+                    "the counts say what they are counted until, and staying put is costed",
+                    "Counted until the next pickup" in spots
+                    and "Staying put: 2 moves" in spots,
+                )
                 check(
                     "the 'no space guarantee' caveat is shown",
                     page.locator(".spots .caveat").count() >= 1,

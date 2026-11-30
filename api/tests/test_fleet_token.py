@@ -39,6 +39,7 @@ def test_every_fleet_endpoint_refuses_a_request_without_the_token(api_client, ta
         ("get", "/api/fleet", None),
         ("get", f"/api/vehicles/{car}/spots", None),
         ("get", "/api/visits", None),
+        ("get", f"/api/vehicles/{car}/parking-advice", None),
         ("post", f"/api/tasks/{task.id}/done", None),
         ("post", f"/api/tasks/{task.id}/undo", None),
         ("post", f"/api/parking/{uuid.uuid4()}/confirm", {"segment_side_id": str(uuid.uuid4())}),
@@ -70,3 +71,16 @@ def test_the_visit_plan_is_the_one_the_planner_gives(api_client, session, task) 
     # Asking is not doing.
     session.refresh(task)
     assert task.state is TaskState.open
+
+
+def test_parking_advice_is_by_car_and_says_when_it_cannot_answer(
+    api_client, session, task
+) -> None:
+    """Jimmy has never reported a position, so there is nowhere to measure
+    from: said as a refusal the page can show, not an empty list that reads as
+    "no blocks nearby"."""
+    car = task.vehicle_id
+    nowhere = api_client.get(f"/api/vehicles/{car}/parking-advice", headers=AUTH)
+    assert nowhere.status_code == 409 and "no known position" in nowhere.json()["detail"]
+    missing = api_client.get(f"/api/vehicles/{uuid.uuid4()}/parking-advice", headers=AUTH)
+    assert missing.status_code == 404

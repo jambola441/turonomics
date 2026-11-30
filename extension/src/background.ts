@@ -14,6 +14,8 @@
 
 import {
   apiRowsToCsv,
+  POSTED_KEYS,
+  rowKeyNames,
   nextStartIndex,
   readTransactionAnswer,
   transactionRequest,
@@ -1603,6 +1605,9 @@ async function readEzpassWindows(tabId: number): Promise<SendTollsResult> {
 
   const windows: WindowReport[] = [];
   const results: ImportResult[] = [];
+  const rowKeys = new Set<string>();
+  const postedFrom = new Set<string>();
+  let postedTotal = 0;
   let problem: string | undefined;
   let calls = 0;
   for (const [position, range] of ranges.entries()) {
@@ -1644,8 +1649,19 @@ async function readEzpassWindows(tabId: number): Promise<SendTollsResult> {
       start = nextStartIndex(rows.length, page, windowCalls);
     }
     if (problem) break;
-    const { csv, rowCount, skipped } = apiRowsToCsv(rows);
+    const { csv, rowCount, skipped, posted, postedKeys } = apiRowsToCsv(rows);
     note(`window ${range.from} to ${range.to}: ${rows.length} rows, ${rowCount} crossings, ${skipped} payments/credits/other`);
+    // Names only, never values: the rows carry the account holder's name and
+    // address. Reported so the first real read shows which key holds the
+    // posting date, if POSTED_KEYS guessed none of them.
+    for (const name of rowKeyNames(rows)) rowKeys.add(name);
+    postedTotal += posted;
+    for (const key of postedKeys) postedFrom.add(key);
+    note(
+      postedKeys.length
+        ? `  posting date from ${postedKeys.join(", ")}: read on ${posted} of ${rowCount} crossings`
+        : `  no posting date on these rows (looked for ${POSTED_KEYS.join(", ")})`
+    );
     const report: WindowReport = { ...range, rows: rowCount };
     windows.push(report);
     if (!rowCount) continue;
@@ -1661,6 +1677,7 @@ async function readEzpassWindows(tabId: number): Promise<SendTollsResult> {
   }
 
   const rowCount = windows.reduce((n, w) => n + w.rows, 0);
+  if (rowKeys.size) note(`row keys: ${[...rowKeys].sort().join(", ")}`);
   const empty: ImportResult = { rows: 0, imported: 0, already_known: 0, matched: 0, unmatched: 0, unknown_tags: [] };
   return {
     windows,
@@ -1669,6 +1686,9 @@ async function readEzpassWindows(tabId: number): Promise<SendTollsResult> {
     result: results.length ? sumImportResults(results) : problem ? null : empty,
     source: "api",
     rowCount,
+    rowKeys: [...rowKeys].sort(),
+    postedKeys: [...postedFrom].sort(),
+    postedCount: postedTotal,
     ...(problem ? { problem } : {}),
   };
 }

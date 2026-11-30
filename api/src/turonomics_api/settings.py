@@ -82,6 +82,25 @@ def toll_filing_window_days() -> int:
         return 90
 
 
+DEFAULT_TOLL_SETTLED_AFTER_DAYS = 3
+
+
+def toll_settled_after_days() -> int:
+    """How long after a rental ends its crossings are taken to have posted.
+
+    E-ZPass posts a crossing some days after it happens. A rental's tolls are
+    filed directly only once the newest crossing on record is this many days
+    past its end, so what is filed is all there is; a crossing posting later
+    still is asked for in a second filing, if the 90 days have not run out.
+
+    Three days by default, which is a guess nobody has measured. The
+    ``toll_posting_lag`` tool measures it once crossings carry their posting
+    date; set ``TOLL_SETTLED_AFTER_DAYS`` from its answer, not from this
+    comment.
+    """
+    return _whole("TOLL_SETTLED_AFTER_DAYS", DEFAULT_TOLL_SETTLED_AFTER_DAYS)
+
+
 def toll_overrun_minutes() -> int:
     """How long after a rental ends a crossing is still that guest's.
 

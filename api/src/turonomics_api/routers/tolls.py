@@ -122,6 +122,8 @@ class ImportResponse(BaseModel):
     unknown_tags: list[str]
     # Crossings already on file that this statement told the agency of.
     described: int = 0
+    # Crossings already on file that this statement gave a posting date.
+    posted: int = 0
 
 
 def _identifier(toll: Toll) -> str:
@@ -295,6 +297,7 @@ async def import_statement(
         unmatched=result.unmatched,
         unknown_tags=sorted(result.unknown_tags),
         described=result.described,
+        posted=result.posted,
     )
 
 

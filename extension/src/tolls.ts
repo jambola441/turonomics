@@ -237,16 +237,30 @@ export function describeTollsCommand(run: {
   source: string;
   problem?: string;
   windows?: unknown[];
+  rowKeys?: string[];
+  postedKeys?: string[];
+  postedCount?: number;
 }): { ok: boolean; result: string } {
   if (run.problem) return { ok: false, result: run.problem };
   if (run.result) {
     const r = run.result;
     const windows = run.windows?.length;
+    // Where the posting date came from, and the rows' key names (names only),
+    // so whoever reads the command's result can tell whether POSTED_KEYS
+    // guessed right without opening the extension.
+    const posted = run.postedKeys?.length
+      ? ` · posting date from ${run.postedKeys.join("/")} on ${run.postedCount ?? 0}`
+      : run.rowKeys
+        ? " · no posting date found"
+        : "";
+    const keys = run.rowKeys?.length ? ` · row keys: ${run.rowKeys.join(", ")}` : "";
     return {
       ok: true,
       result:
         `${r.rows} rows read${windows ? ` over ${windows} date range${windows === 1 ? "" : "s"}` : ""}` +
-        ` · ${r.imported} new · ${r.already_known} already on file · ${r.matched} attributed`,
+        ` · ${r.imported} new · ${r.already_known} already on file · ${r.matched} attributed` +
+        posted +
+        keys,
     };
   }
   return {
@@ -346,7 +360,93 @@ export const API_CSV_HEADER = [
   "Date",
   "Exit Time",
   "Amount",
+  // Not in the site's download: when E-ZPass posted the crossing to the
+  // account, as distinct from when it happened. The API keeps it to measure
+  // how late crossings post, which decides how long a rental waits before its
+  // tolls are filed. Blank when the row carries no posting date it recognises.
+  "Posted Date",
 ];
+
+/**
+ * Keys that may hold the date a crossing was posted to the account, most
+ * likely first. Nobody has seen a real row with one: this list is a guess, and
+ * each read reports the rows' key names (`rowKeyNames`) so the first real read
+ * shows which key it is. `transactionDate` is deliberately absent: on the rows
+ * seen so far it repeats the exit date and time, and reading it as the posting
+ * date would measure every lag as zero and look like an answer.
+ */
+export const POSTED_KEYS = [
+  "postingDate",
+  "postedDate",
+  "postDate",
+  "postingDateTime",
+  "postedDateTime",
+  "transactionPostingDate",
+  "transactionPostedDate",
+  "txnPostingDate",
+  "postingDt",
+  "postedDt",
+  "posted",
+];
+
+/** The first candidate key a row carries with a value, or null. */
+export function postedKey(row: Record<string, unknown>): string | null {
+  for (const key of POSTED_KEYS) {
+    const value = row[key];
+    if (value !== null && value !== undefined && String(value).trim() !== "") return key;
+  }
+  return null;
+}
+
+/**
+ * Every key name the rows carry, sorted, and never a value: the rows carry the
+ * account holder's name and address, and only the names are wanted, to learn
+ * which one holds the posting date.
+ */
+export function rowKeyNames(rows: Record<string, unknown>[]): string[] {
+  const names = new Set<string>();
+  for (const row of rows) for (const key of Object.keys(row)) names.add(key);
+  return [...names].sort();
+}
+
+const pad = (n: number): string => String(n).padStart(2, "0");
+
+/**
+ * A posting date as one the API's parser reads, or "" when it is not one.
+ *
+ * "12/31/2025" or "12/31/2025 08:15:00.000" as the download writes dates; an
+ * ISO date with a zone, or epoch milliseconds, as UTC with a Z, which the
+ * parser reads as UTC; an ISO date without one as the fleet's local time, like
+ * every other date on the statement.
+ */
+export function apiPostedAt(value: unknown): string {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value <= 0) return "";
+    return new Date(value).toISOString().replace(/\.\d{3}Z$/, "Z");
+  }
+  const raw = text(value);
+  if (!raw) return "";
+  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*([AaPp][Mm])?)?$/.exec(raw);
+  if (us) {
+    const date = `${pad(Number(us[1]))}/${pad(Number(us[2]))}/${us[3]}`;
+    if (!us[4]) return date;
+    let hour = Number(us[4]);
+    // "08:15 PM" as written, or "20:15" on a 24-hour clock: both become the
+    // download's 12-hour form.
+    if (us[7]) hour = (hour % 12) + (us[7].toUpperCase() === "PM" ? 12 : 0);
+    return `${date} ${apiTime(`${hour}:${us[5]}:${us[6] ?? "00"}`)}`;
+  }
+  const iso = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(raw);
+  if (iso) {
+    if (!iso[2]) return iso[1];
+    const time = iso[2].length === 5 ? `${iso[2]}:00` : iso[2];
+    if (!iso[3]) return `${iso[1]}T${time}`;
+    const when = new Date(`${iso[1]}T${time}${iso[3] === "Z" ? "Z" : iso[3].replace(/^([+-]\d{2})(\d{2})$/, "$1:$2")}`);
+    return Number.isNaN(when.getTime()) ? "" : when.toISOString().replace(/\.\d{3}Z$/, "Z");
+  }
+  if (/^\d{12,14}$/.test(raw)) return apiPostedAt(Number(raw));
+  return "";
+}
 
 const text = (value: unknown): string => (value === null || value === undefined ? "" : String(value).trim());
 
@@ -358,10 +458,16 @@ const text = (value: unknown): string => (value === null || value === undefined 
  * guest drove through. The lane transaction id is the key — it is the "Lane
  * Txn ID" the page shows; `transactionNumber` is a different number.
  */
-export function apiRowsToCsv(rows: Record<string, unknown>[]): { csv: string; rowCount: number; skipped: number } {
+export function apiRowsToCsv(rows: Record<string, unknown>[]): ApiCsv {
   const kept: string[][] = [];
+  const keys = new Set<string>();
+  let posted = 0;
   for (const row of rows) {
     if (text(row.activity).toUpperCase() !== "TOLL POSTING") continue;
+    const key = postedKey(row);
+    const postedAt = key ? apiPostedAt(row[key]) : "";
+    if (key) keys.add(key);
+    if (postedAt) posted++;
     kept.push([
       text(row.laneTransactionId),
       text(row.tagOrPlateNumber),
@@ -372,7 +478,24 @@ export function apiRowsToCsv(rows: Record<string, unknown>[]): { csv: string; ro
       text(row.exitDate),
       apiTime(text(row.exitTime)),
       apiAmount(row.amount),
+      postedAt,
     ]);
   }
-  return { csv: toCsv(API_CSV_HEADER, kept), rowCount: kept.length, skipped: rows.length - kept.length };
+  return {
+    csv: toCsv(API_CSV_HEADER, kept),
+    rowCount: kept.length,
+    skipped: rows.length - kept.length,
+    posted,
+    postedKeys: [...keys].sort(),
+  };
+}
+
+export interface ApiCsv {
+  csv: string;
+  rowCount: number;
+  skipped: number;
+  /** Crossings whose posting date was found and read. */
+  posted: number;
+  /** Which of POSTED_KEYS the crossings carried, so a misread can be traced. */
+  postedKeys: string[];
 }

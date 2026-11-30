@@ -16,6 +16,11 @@ import {
   apiAmount,
   apiDate,
   apiRowsToCsv,
+  API_CSV_HEADER,
+  apiPostedAt,
+  POSTED_KEYS,
+  postedKey,
+  rowKeyNames,
   apiTime,
   API_MAX_CALLS,
   nextStartIndex,
@@ -63,15 +68,13 @@ test("produces exactly the CSV the Python importer is tested against", () => {
     new URL("../../examples/ezpass/scraped-from-page.csv", import.meta.url),
     "utf8"
   );
-  const headers = ["Lane Txn ID", "Tag/Plate #", "Agency", "Entry Plaza", "Exit Plaza",
-                   "Class", "Date", "Exit Time", "Amount"];
   const rows = [
-    ["33232151931", "99900000111", "NYSTA", "15", "19", "2L", "12/29/2025", "05:13:32 PM", "$-2.86"],
-    ["33237138399", "NY LZA7293", "MTAB&T", "", "Yonkers, NY", "31", "12/31/2025", "03:10:36 PM", "$-9.11"],
-    ["", "", "", "", "PAYMENT", "", "12/29/2025", "", "$25.00"],
-    ["33240000001", "99900000111", "NYSTA", "", "19", "2L", "12/30/2025", "11:00:00 AM", "$1.50"],
+    ["33232151931", "99900000111", "NYSTA", "15", "19", "2L", "12/29/2025", "05:13:32 PM", "$-2.86", "01/02/2026"],
+    ["33237138399", "NY LZA7293", "MTAB&T", "", "Yonkers, NY", "31", "12/31/2025", "03:10:36 PM", "$-9.11", ""],
+    ["", "", "", "", "PAYMENT", "", "12/29/2025", "", "$25.00", ""],
+    ["33240000001", "99900000111", "NYSTA", "", "19", "2L", "12/30/2025", "11:00:00 AM", "$1.50", ""],
   ];
-  assert.equal(toCsv(headers, rows), fixture);
+  assert.equal(toCsv(API_CSV_HEADER, rows), fixture);
 });
 
 // ---------------------------------------------------------------------------
@@ -280,9 +283,72 @@ test("only toll postings become CSV rows, in the download's columns", () => {
   assert.equal(out.skipped, 3);
   assert.equal(
     out.csv,
-    "Lane Txn ID,Tag/Plate #,Agency,Entry Plaza,Exit Plaza,Class,Date,Exit Time,Amount\n" +
-      "33232151931,99900000111,NYSTA,15,19,2L,12/29/2025,05:13:32 PM,$-2.86\n"
+    "Lane Txn ID,Tag/Plate #,Agency,Entry Plaza,Exit Plaza,Class,Date,Exit Time,Amount,Posted Date\n" +
+      "33232151931,99900000111,NYSTA,15,19,2L,12/29/2025,05:13:32 PM,$-2.86,\n"
   );
+  assert.equal(out.posted, 0);
+  assert.deepEqual(out.postedKeys, []);
+});
+
+test("a crossing's posting date rides along in its own column", () => {
+  const out = apiRowsToCsv([{ ...API_TOLL, postingDate: "01/02/2026" }]);
+  assert.equal(
+    out.csv.split("\n")[1],
+    "33232151931,99900000111,NYSTA,15,19,2L,12/29/2025,05:13:32 PM,$-2.86,01/02/2026"
+  );
+  assert.equal(out.posted, 1);
+  assert.deepEqual(out.postedKeys, ["postingDate"]);
+});
+
+test("transactionDate is never read as the posting date", () => {
+  // It repeats the exit date on the rows seen so far: read as the posting date
+  // it would measure every lag as zero.
+  assert.ok(!POSTED_KEYS.includes("transactionDate"));
+  assert.equal(postedKey(API_TOLL), null);
+  assert.equal(apiRowsToCsv([API_TOLL]).posted, 0);
+});
+
+test("the posting date is taken from the first candidate key with a value", () => {
+  assert.equal(postedKey({ postingDate: "", postedDate: "01/02/2026" }), "postedDate");
+  assert.equal(postedKey({ postingDate: null, postDate: "x" }), "postDate");
+  assert.equal(postedKey({ postingDate: "01/03/2026", postedDate: "01/02/2026" }), "postingDate");
+  assert.equal(postedKey({}), null);
+});
+
+test("a posting date in any likely shape becomes one the API parses", () => {
+  assert.equal(apiPostedAt("1/2/2026"), "01/02/2026");
+  assert.equal(apiPostedAt("01/02/2026 17:13:32.000"), "01/02/2026 05:13:32 PM");
+  assert.equal(apiPostedAt("01/02/2026 5:13 PM"), "01/02/2026 05:13:00 PM");
+  assert.equal(apiPostedAt("01/02/2026 12:05 AM"), "01/02/2026 12:05:00 AM");
+  assert.equal(apiPostedAt("2026-01-02"), "2026-01-02");
+  assert.equal(apiPostedAt("2026-01-02T08:15:00.000"), "2026-01-02T08:15:00");
+  assert.equal(apiPostedAt("2026-01-02T08:15"), "2026-01-02T08:15:00");
+  assert.equal(apiPostedAt("2026-01-02T08:15:00Z"), "2026-01-02T08:15:00Z");
+  assert.equal(apiPostedAt("2026-01-02T08:15:00.000-05:00"), "2026-01-02T13:15:00Z");
+  assert.equal(apiPostedAt("2026-01-02T08:15:00-0500"), "2026-01-02T13:15:00Z");
+  assert.equal(apiPostedAt(Date.UTC(2026, 0, 2, 13, 15)), "2026-01-02T13:15:00Z");
+  assert.equal(apiPostedAt(String(Date.UTC(2026, 0, 2, 13, 15))), "2026-01-02T13:15:00Z");
+  assert.equal(apiPostedAt("pending"), "");
+  assert.equal(apiPostedAt(""), "");
+  assert.equal(apiPostedAt(null), "");
+  assert.equal(apiPostedAt(0), "");
+});
+
+test("a read reports the rows' key names and never their values", () => {
+  const names = rowKeyNames([API_TOLL, { ...API_TOLL, postingDate: "01/02/2026" }]);
+  assert.ok(names.includes("postingDate"));
+  assert.ok(names.includes("name"));
+  assert.deepEqual(names, [...names].sort());
+  assert.equal(new Set(names).size, names.length);
+  assert.doesNotMatch(names.join(","), /HOLDER|SOME ST|33232151931/);
+});
+
+test("a Read E-ZPass command says where the posting date came from, and the row keys", () => {
+  const base = { result: { rows: 2, imported: 2, already_known: 0, matched: 1 }, source: "api" };
+  const found = describeTollsCommand({ ...base, rowKeys: ["a", "postingDate"], postedKeys: ["postingDate"], postedCount: 2 });
+  assert.match(found.result, /posting date from postingDate on 2 · row keys: a, postingDate$/);
+  const missing = describeTollsCommand({ ...base, rowKeys: ["a", "b"], postedKeys: [], postedCount: 0 });
+  assert.match(missing.result, /no posting date found · row keys: a, b$/);
 });
 
 test("the account holder's name and address never reach the CSV", () => {

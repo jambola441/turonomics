@@ -886,6 +886,15 @@ class Toll(Base):
     imported_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # When E-ZPass posted the crossing to the account, as its own transaction
+    # list says: the moment it became visible, as distinct from when it
+    # happened (``occurred_at``) and when this system first read it
+    # (``imported_at``, only an upper bound, since reads are irregular). It is
+    # what measures how late crossings post, which decides how long a rental
+    # waits before its tolls are filed. Null on rows from a source that does
+    # not carry it (the site's CSV download, reads before extension 1.24.0);
+    # a later read that does carry it fills it in, and never overwrites it.
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     vehicle: Mapped[Vehicle | None] = relationship()
     trip: Mapped[Trip | None] = relationship()

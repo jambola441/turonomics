@@ -33,7 +33,7 @@ from turonomics_api.ingest.spots import DEFAULT_RADIUS_M, suggest_spots
 from turonomics_api.ingest.tasks import active_trip, refresh_move_task
 from turonomics_api.routers.tolls import require_token
 from turonomics_api.settings import fleet_timezone, map_tiles
-from turonomics_api.visit_inputs import visit_plan
+from turonomics_api.visit_inputs import Refused, parking_advice, visit_plan
 
 router = APIRouter(prefix="/api", tags=["fleet"])
 
@@ -553,3 +553,25 @@ def get_visit_plan(session: DbSession, authorization: Auth = None) -> dict[str, 
     """
     require_token(authorization)
     return visit_plan(session)
+
+
+@router.get("/vehicles/{vehicle_id}/parking-advice")
+def get_parking_advice(
+    vehicle_id: uuid.UUID, session: DbSession, authorization: Auth = None
+) -> dict[str, Any]:
+    """Where to move this car, ranked by the moves each side would cost.
+
+    What the page's "Where to?" asks for: the same answer the MCP
+    ``parking_advice`` tool gives. ``/spots`` ranks by how long a side stays
+    clear; this counts the sweeps before the next guest collects the car,
+    which is the number of visits a side would cost. It reads and changes
+    nothing.
+    """
+    require_token(authorization)
+    vehicle = session.get(Vehicle, vehicle_id)
+    if vehicle is None:
+        raise HTTPException(404, "no vehicle with that id")
+    try:
+        return parking_advice(session, vehicle=vehicle.nickname, limit=5)
+    except Refused as exc:
+        raise HTTPException(409, str(exc)) from exc

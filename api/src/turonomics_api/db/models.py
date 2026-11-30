@@ -143,6 +143,20 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
+    # Where this person's alerts go: "push" (their devices, as before),
+    # "imessage" (a text from the Mac Mini's Messages, through the relay in
+    # tools/imessage-relay) or "both". The handle is a phone number in
+    # international form or an Apple ID email, and is only ever handed to the
+    # relay with a message for this person. See ``notify.imessage``.
+    imessage_handle: Mapped[str | None] = mapped_column(String(320))
+    alert_channel: Mapped[str] = mapped_column(String(10), default="push", server_default="push")
+
+    __table_args__ = (
+        CheckConstraint(
+            "alert_channel IN ('push', 'imessage', 'both')", name="ck_app_user_alert_channel"
+        ),
+    )
+
 
 # ---------------------------------------------------------------------------
 # Provider credentials
@@ -726,6 +740,64 @@ class Notification(Base):
     # subscribed, which is the state the app is in before anyone presses the
     # button and is worth telling apart from a delivery failure.
     delivered: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class IMessageOutbox(Base):
+    """An alert waiting for the Mac Mini to text it, and what became of it.
+
+    The API runs where Messages.app does not, so it queues here and the relay
+    on the Mac asks for work, sends with ``osascript`` and reports — the same
+    shape as ``ExtensionCommand``. The handle is not copied in: the relay is
+    given the person's handle as it is when it claims the message, so a
+    person taken off the list, or one who switched back to push, is never
+    texted from a stale row.
+
+    queued -> claimed -> sent | failed; queued -> expired (nobody claimed it in
+    time); claimed -> abandoned (claimed and never reported). One that ends
+    anything but sent, for a person who gets no push alongside it, is pushed
+    instead by the next poll, and ``pushed_instead_at`` says when.
+    """
+
+    __tablename__ = "imessage_outbox"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    # The alert's own key: one text per alert, whatever retries around it.
+    dedupe_key: Mapped[str] = mapped_column(String(200), unique=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("app_user.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str | None] = mapped_column(Text)
+    url: Mapped[str | None] = mapped_column(Text)
+    urgent: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Whether a push went out alongside it ("both"), so a failed text is not
+    # pushed a second time.
+    also_pushed: Mapped[bool] = mapped_column(Boolean, default=False)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("task.id", ondelete="SET NULL"))
+    state: Mapped[str] = mapped_column(String(10), index=True)
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What the relay said, or why nothing was sent.
+    result: Mapped[str | None] = mapped_column(Text)
+    pushed_instead_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    person: Mapped[User] = relationship()
+
+
+class IMessageRelayCheckin(Base):
+    """When the iMessage relay last asked for work. One row.
+
+    Read before every text is queued: a relay that has not asked lately is
+    not running, and a text queued for it would sit there while the deadline
+    it is about goes by, so the alert is pushed instead.
+    """
+
+    __tablename__ = "imessage_relay_checkin"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    version: Mapped[str | None] = mapped_column(String(20))
 
 
 class GuestMessage(Base):

@@ -17,6 +17,7 @@ from turonomics_api.routers import (
     filings,
     fleet,
     gmail,
+    imessage,
     invoices,
     match,
     mcp,
@@ -133,6 +134,7 @@ app.include_router(commands.router)
 app.include_router(ezpass.router)
 app.include_router(messages.router)
 app.include_router(filings.router)
+app.include_router(imessage.router)
 app.include_router(mcp.router)
 
 

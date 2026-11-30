@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from sqlalchemy import func, select
@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from turonomics_api.db.models import (
     MANUAL_TASK_SOURCE,
+    IMessageOutbox,
     Notification,
     PushSubscription,
     Task,
@@ -31,10 +32,10 @@ from turonomics_api.db.models import (
     User,
     Vehicle,
 )
-from turonomics_api.notify import webpush
-from turonomics_api.notify.alerts import assignment_alert
+from turonomics_api.notify import imessage, webpush
+from turonomics_api.notify.alerts import Alert, assignment_alert
 from turonomics_api.notify.dispatch import DispatchResult, send_once
-from turonomics_api.settings import fleet_timezone
+from turonomics_api.settings import fleet_timezone, site_url
 
 log = logging.getLogger("turonomics.hand_tasks")
 
@@ -137,6 +138,94 @@ def remove_person(session: Session, name: str) -> User:
     person.is_active = False
     session.commit()
     return person
+
+
+# Says "leave the handle as it is", as distinct from ``None``, which clears it.
+KEEP = object()
+
+
+def set_alert_channel(
+    session: Session, name: str, *, channel: str | None = None, handle: object = KEEP,
+) -> tuple[User, str]:
+    """Change how a person hears about their tasks. Returns (person, what changed).
+
+    A handle without a channel leaves the channel alone; clearing the handle
+    of someone on iMessage puts them back on push, since a text with nowhere
+    to go is an alert nobody gets.
+    """
+    person = find_person(session, name)
+    if channel is None and handle is KEEP:
+        raise Refused("give channel (push, imessage or both), imessage_handle, or both")
+    if channel is not None and channel not in imessage.CHANNELS:
+        raise Refused("channel is one of: " + ", ".join(imessage.CHANNELS))
+    new_handle = person.imessage_handle
+    if handle is not KEEP:
+        if handle is None:
+            new_handle = None
+        elif isinstance(handle, str):
+            try:
+                new_handle = imessage.normalize_handle(handle)
+            except imessage.BadHandle as exc:
+                raise Refused(str(exc)) from exc
+        else:
+            raise Refused("imessage_handle is a phone number or email, or null to clear it")
+    new_channel = channel or person.alert_channel
+    said = []
+    if new_channel != imessage.PUSH and new_handle is None:
+        if channel is not None:
+            raise Refused(
+                f"{person.display_name} has no iMessage handle yet; give imessage_handle too"
+            )
+        new_channel = imessage.PUSH
+        said.append("with no handle left, their alerts go by push again")
+    before = (person.alert_channel, imessage.mask(person.imessage_handle))
+    person.imessage_handle = new_handle
+    person.alert_channel = new_channel
+    session.commit()
+    after = (person.alert_channel, imessage.mask(person.imessage_handle))
+    said.insert(0, "nothing changed" if before == after
+                else f"was {before[0]} ({before[1] or 'no handle'}), now {after[0]} "
+                     f"({after[1] or 'no handle'})")
+    return person, "; ".join(said)
+
+
+TEST_EVERY = 60  # seconds between test texts to one person
+
+
+def queue_test_text(session: Session, name: str, *, now: datetime | None = None) -> str:
+    """Queue one test iMessage to a person on the list. Says what will happen."""
+    now = now or datetime.now(UTC)
+    person = find_person(session, name)
+    if not imessage.wants_text(person):
+        raise Refused(
+            f"{person.display_name} is not set up for iMessage (channel {person.alert_channel}, "
+            f"handle {imessage.mask(person.imessage_handle) or 'none'}); set_alert_channel first"
+        )
+    if not imessage.listening(session, now=now):
+        raise Refused(imessage.status(session, now=now)["explanation"])
+    key = f"test:{person.id}:{int(now.timestamp())}"
+    recent = session.scalar(
+        select(func.count()).select_from(IMessageOutbox).where(
+            IMessageOutbox.user_id == person.id,
+            IMessageOutbox.dedupe_key.startswith(f"test:{person.id}:"),
+            IMessageOutbox.queued_at > now - timedelta(seconds=TEST_EVERY),
+        )
+    )
+    if recent:
+        raise Refused("a test text to them was queued under a minute ago; imessage_status shows it")
+    alert = Alert(
+        dedupe_key=key,
+        title="Turonomics test",
+        body=f"Task alerts for {person.display_name} will arrive here as iMessages.",
+        url=site_url(),
+        recipient_id=person.id,
+    )
+    # also_pushed, so a test that fails is reported and not pushed instead:
+    # the test is of the text, and a push would make it look as if it worked.
+    imessage.queue(session, alert, person, also_pushed=True, now=now)
+    session.commit()
+    return (f"a test text to {person.display_name} at {imessage.mask(person.imessage_handle)} "
+            "is queued; the relay sends it within a minute and imessage_status shows the result")
 
 
 def device_counts(session: Session) -> dict[uuid.UUID, int]:
@@ -291,13 +380,20 @@ def tell_assignee(
         return f"{name} was already told about this task"
     if result.retrying:
         return "not delivered; it is tried again with the next poll"
-    if not webpush.configured():
-        return "push is not set up on the server, so it was only logged"
-    reached = session.scalar(
-        select(Notification.delivered).where(
+    record = session.scalar(
+        select(Notification).where(
             Notification.dedupe_key == assignment_alert(task, vehicle, person, now=now).dedupe_key
         )
     )
-    if not reached:
-        return "no device is subscribed to alerts, so nobody was reached"
-    return f"{name} was sent a notification"
+    if record is not None and record.channel.startswith(imessage.NAME):
+        said = (f"{name} was sent an iMessage: it is queued for the relay on the Mac, which "
+                "sends it within a minute (imessage_status shows whether it went)")
+        if record.channel != imessage.NAME:
+            said += f", and a notification to {record.delivered} device(s)"
+        return said
+    note = f"; {result.notes[0]}" if result.notes else ""
+    if not webpush.configured():
+        return "push is not set up on the server, so it was only logged" + note
+    if record is None or not record.delivered:
+        return "no device is subscribed to alerts, so nobody was reached" + note
+    return f"{name} was sent a notification" + note

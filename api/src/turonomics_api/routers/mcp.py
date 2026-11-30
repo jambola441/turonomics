@@ -99,7 +99,9 @@ INSTRUCTIONS = (
     "twice makes two tasks, so look at fleet first. remove_task takes back one typed in "
     "wrongly and returns add_task's arguments; tasks the books worked out cannot be "
     "removed. assign_task gives any open task to a person, or to nobody. The assignee is "
-    "notified on their own devices, once per task. people lists who can be assigned; "
+    "notified on their own devices, once per task, or by iMessage if set_alert_channel "
+    "chose that for them (imessage_status says whether the Mac's relay is sending, "
+    "test_imessage checks it). people lists who can be assigned; "
     "add_person and remove_person change that list. plan_visits groups every open "
     "task across the fleet into the fewest trips to the cars, with a time window, "
     "estimated minutes and the saving over a visit per task; parking_advice ranks the "
@@ -722,6 +724,7 @@ def tool_remove_task(session: Session, auth: str, args: dict[str, Any]) -> dict[
 def _person_view(person: Any, devices: int, open_tasks: int) -> dict[str, Any]:
     from urllib.parse import urlencode
 
+    from turonomics_api.notify.imessage import mask
     from turonomics_api.settings import site_url
 
     base = site_url()
@@ -730,6 +733,10 @@ def _person_view(person: Any, devices: int, open_tasks: int) -> dict[str, Any]:
         "name": person.display_name,
         "open_tasks": open_tasks,
         "devices": devices,
+        # push, imessage or both; and the handle, masked: enough to recognise
+        # it, not enough to text it.
+        "alert_channel": person.alert_channel,
+        "imessage_handle": mask(person.imessage_handle),
         # Opened on that person's phone, the fleet page's Enable alerts button
         # ties the phone to them.
         "alerts_link": f"{base}{joiner}{urlencode({'me': str(person.id)})}",
@@ -778,6 +785,48 @@ def tool_remove_person(session: Session, auth: str, args: dict[str, Any]) -> dic
         "removed": person.display_name,
         "next": "add_person with the same name puts them back, with their devices.",
     }
+
+
+def tool_set_alert_channel(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api import hand_tasks
+
+    name = _text(args.get("name"), "name", "the person's name, as people lists them")
+    channel = _text(args.get("channel"), "channel", "push, imessage or both", required=False)
+    assert name is not None
+    handle: object = args.get("imessage_handle", hand_tasks.KEEP)
+    try:
+        person, said = hand_tasks.set_alert_channel(
+            session, name, channel=channel.strip().lower() if channel else None, handle=handle
+        )
+    except hand_tasks.Refused as exc:
+        raise _ToolError(str(exc)) from exc
+    devices = hand_tasks.device_counts(session).get(person.id, 0)
+    held = hand_tasks.open_task_counts(session).get(person.id, 0)
+    return {
+        "person": _person_view(person, devices, held),
+        "changed": said,
+        "next": "set_alert_channel with channel push puts them back on push alone. "
+                "test_imessage sends them one test text; imessage_status says whether the "
+                "relay on the Mac is listening.",
+    }
+
+
+def tool_imessage_status(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api.notify import imessage
+
+    return imessage.status(session, now=datetime.now(UTC), limit=_limit(args.get("limit"), 10, 50))
+
+
+def tool_test_imessage(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api import hand_tasks
+
+    name = _text(args.get("name"), "name", "the person's name, as people lists them")
+    assert name is not None
+    try:
+        said = hand_tasks.queue_test_text(session, name)
+    except hand_tasks.Refused as exc:
+        raise _ToolError(str(exc)) from exc
+    return {"queued": said}
 
 
 # ---------------------------------------------------------------------------
@@ -1396,6 +1445,48 @@ TOOLS: dict[str, tuple[Tool, dict[str, Any]]] = {
             "name": {"type": "string", "description": "From people."},
         }, ["name"]),
         "annotations": WRITES,
+    }),
+    "set_alert_channel": (tool_set_alert_channel, {
+        "title": "How someone hears about their tasks",
+        "description": (
+            "Set a person's alert channel: push (their devices, the default), imessage (a "
+            "text from the Mac Mini's Messages) or both, and their iMessage handle: a phone "
+            "number in international form (+1 ...) or an Apple ID email. imessage_handle "
+            "null clears it, which puts them back on push. people shows the result with the "
+            "handle masked. While the relay on the Mac is not listening, alerts for someone "
+            "on imessage go by push and say so. Only alerts addressed to that person (their "
+            "tasks) are texted; unassigned ones stay on the operator's push."
+        ),
+        "inputSchema": _schema({
+            "name": {"type": "string", "description": "From people."},
+            "channel": {"type": "string", "enum": ["push", "imessage", "both"]},
+            "imessage_handle": {"type": ["string", "null"],
+                                "description": "Phone number (+country code) or Apple ID "
+                                               "email; null to clear."},
+        }, ["name"]),
+        "annotations": WRITES,
+    }),
+    "imessage_status": (tool_imessage_status, {
+        "title": "The iMessage relay",
+        "description": (
+            "Whether the iMessage relay on the Mac Mini is listening and when it last "
+            "checked in, how many texts were sent, failed, expired or abandoned in the last "
+            "seven days, and the recent ones that were not sent, with what the relay said "
+            "and when each was pushed instead."
+        ),
+        "inputSchema": _schema({"limit": _LIMIT}),
+    }),
+    "test_imessage": (tool_test_imessage, {
+        "title": "Send someone one test iMessage",
+        "description": (
+            "Queue one fixed test text to a person on the list who is set up for iMessage, "
+            "to check the relay end to end. Refused while the relay is not listening and "
+            "more than once a minute. imessage_status shows whether it went."
+        ),
+        "inputSchema": _schema({
+            "name": {"type": "string", "description": "From people."},
+        }, ["name"]),
+        "annotations": {**WRITES, "idempotentHint": False, "openWorldHint": True},
     }),
     "mark_charge_checked": (tool_mark_charge_checked, {
         "title": "Mark Turo's charge checked",

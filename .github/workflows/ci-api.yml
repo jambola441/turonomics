@@ -7,11 +7,14 @@ on:
       # The parser is tested against a fixture the extension generates, so a
       # change to it has to run this workflow as well as the extension's.
       - "examples/ezpass/**"
+      # The iMessage relay is tested from api/tests against the real routes.
+      - "tools/imessage-relay/**"
       - ".github/workflows/ci-api.yml"
   pull_request:
     paths:
       - "api/**"
       - "examples/ezpass/**"
+      - "tools/imessage-relay/**"
       - ".github/workflows/ci-api.yml"
 
 jobs:

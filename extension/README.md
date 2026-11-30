@@ -212,6 +212,14 @@ git pull origin main
 cd extension && npm install && npm run build
 ```
 
+If Chrome loads a copy rather than the checkout (the card's "Loaded from"
+says where; on the Mac Mini it is `~/turonomics/turonomics-extension`), copy
+the build there first, from `extension/`:
+
+```sh
+rsync -a --exclude='*.test.js' manifest.json offscreen.html popup.css popup.html dist ~/turonomics/turonomics-extension/
+```
+
 Then **Reload** on the extension card at `chrome://extensions/`, and check the
 version on it. Chrome only re-prompts when permissions change, so a release
 that adds a capability without adding a permission looks identical until you
@@ -219,6 +227,7 @@ reload.
 
 | version | needs | why |
 |---|---|---|
+| 1.24.0 | build + reload, and an API that has `toll.posted_at` | a read sends each crossing's posting date (when E-ZPass posted it, not when it happened) as a "Posted Date" column, taken from the first of `POSTED_KEYS` the row carries, and reports the rows' key names (names only, never values) in the run's log and the command's result, so the first real read shows which key holds it. The API's `toll_posting_lag` tool measures the lag from it. Older APIs ignore the extra column |
 | 1.23.0 | build + reload, and an API that has `/api/ezpass/session` | keeps the E-ZPass session alive with a touch every three hours and records each one; reports logged in/out to the API, which pushes once per logout; an off-by-default setting to log back in with the password Chrome has saved, stopping at any CAPTCHA, challenge or code; a queued read no longer fails with "No current window" when Chrome has no window open. A challenge page answering in place of the session route is no longer called "logged out" |
 | 1.22.2 | build + reload | the evidence sheet on a toll filing has a map under the tracker near each plaza (water, roads and their names, from the same tiles as the fleet page), and the sheet, now up to about a megabyte, is encoded in pieces so it rasterises. Older versions get the sheet without the map |
 | 1.22.1 | build + reload | price changes wait for Turo's calendar to show the new prices (it lags Turo's own "SUCCESS" by seconds) instead of reporting them failed, and calendar reads go in 60-day pages, which Turo answers: a read or a change over more than 60 days was refused with a 400 |

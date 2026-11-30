@@ -186,7 +186,7 @@ def test_only_the_writing_tools_are_listed_as_writing(api_client, token) -> None
         "next_to_file", "ledger", "find_trips", "trip", "tolls", "extension_status",
         "message_drafts", "fleet", "filing_proposals", "read_turo_setting",
         "turo_changes", "tickets", "trip_route", "people", "plan_visits",
-        "parking_advice", "imessage_status"} | WRITERS
+        "parking_advice", "imessage_status", "toll_posting_lag"} | WRITERS
     for tool in tools:
         assert tool["annotations"]["readOnlyHint"] is (tool["name"] not in WRITERS)
         assert tool["annotations"]["destructiveHint"] is (tool["name"] in DESTRUCTIVE)
@@ -503,6 +503,58 @@ def test_near_the_end_of_the_window_it_is_filed_with_what_there_is(
     """Five days left and nothing newer than the trip: waiting would lose it."""
     closing = _rental_with_a_crossing(session, "2002", 85)
     assert data(api_client, "file_toll_invoice", trip_id=str(closing.id))["state"] == "queued"
+
+
+@requires_db
+def test_the_wait_before_filing_is_the_configured_one(
+    api_client, token, session, monkeypatch
+) -> None:
+    """The newest crossing on record is two days past the rental's end: not
+    settled at a three-day wait, settled at a two-day one."""
+    recent = _rental_with_a_crossing(session, "2003", 4)
+    session.add(Toll(fingerprint="newer", occurred_at=recent.ends_at + timedelta(days=2),
+                     plaza="VNB", amount_cents=100, transponder_id="99900000999"))
+    session.commit()
+
+    monkeypatch.setenv("TOLL_SETTLED_AFTER_DAYS", "3")
+    waits = call(api_client, "file_toll_invoice", trip_id=str(recent.id))
+    assert waits["isError"]
+    assert (recent.ends_at + timedelta(days=3)).date().isoformat() in waits["content"][0]["text"]
+
+    monkeypatch.setenv("TOLL_SETTLED_AFTER_DAYS", "2")
+    assert data(api_client, "file_toll_invoice", trip_id=str(recent.id))["state"] == "queued"
+
+
+@requires_db
+def test_the_posting_lag_is_measured_from_what_is_on_file(
+    api_client, token, session, monkeypatch
+) -> None:
+    monkeypatch.setenv("TOLL_SETTLED_AFTER_DAYS", "3")
+    trip = _rental_with_a_crossing(session, "2004", 20)
+    on_trip = session.query(Toll).filter(Toll.trip_id == trip.id).one()
+    on_trip.posted_at = trip.ends_at + timedelta(days=6)
+    on_trip.agency = "MTAB&T"
+    session.add(Toll(fingerprint="quick", occurred_at=NOW - timedelta(days=10), plaza="VNB",
+                     amount_cents=100, transponder_id="99900000999", agency="MTAB&T",
+                     posted_at=NOW - timedelta(days=9)))
+    session.add(Toll(fingerprint="undated", occurred_at=NOW - timedelta(days=10), plaza="VNB",
+                     amount_cents=100, transponder_id="99900000999"))
+    session.add(Toll(fingerprint="ancient", occurred_at=NOW - timedelta(days=400), plaza="VNB",
+                     amount_cents=100, transponder_id="99900000999",
+                     posted_at=NOW - timedelta(days=300)))
+    session.commit()
+
+    out = data(api_client, "toll_posting_lag")
+    assert out["crossings"] == 3 and out["without_posting_date"] == 1
+    assert out["lag_days"]["count"] == 2 and out["lag_days"]["max"] >= 6
+    assert set(out["by_agency"]) == {"MTAB&T"}
+    assert out["settled_after_days"] == 3
+    assert out["late"] == {"after_days": 3, "crossings": 1, "amount_cents": 911, "rentals": 1}
+    assert data(api_client, "toll_posting_lag", late_after_days=6)["late"]["crossings"] == 0
+    assert data(api_client, "toll_posting_lag", days=500)["crossings"] == 4
+    bad = call(api_client, "toll_posting_lag", days=0)
+    assert bad["isError"] and "days" in bad["content"][0]["text"]
+    assert call(api_client, "toll_posting_lag", late_after_days=-1)["isError"]
 
 
 @requires_db

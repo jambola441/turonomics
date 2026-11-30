@@ -58,6 +58,12 @@ _COL_MAP: dict[str, list[str]] = {
     # CSV offers, so importing a statement twice can be made to count a toll
     # once. Absent from some exports, hence not in `required` below.
     "txn_id":      ["lane_txn_id", "txn_id", "transaction_id", "lane_transaction_id"],
+    # Optional: when E-ZPass posted the crossing to the account. Not in the
+    # site's download; the extension adds it from the transaction list (from
+    # 1.24.0), to measure how late crossings post. Files without it — older
+    # reads, the download, a manual upload — parse as before.
+    "posted":      ["posted_date", "posting_date", "post_date", "posted", "posted_at",
+                    "date_posted"],
 }
 
 _PAYMENT_MARKERS = {"payment", "pay", "credit", "replenishment"}
@@ -138,6 +144,22 @@ def _parse_datetime(date_str: str, time_str: str = "", tz: ZoneInfo | None = Non
             return naive.replace(tzinfo=UTC)
         return naive.replace(tzinfo=tz)
     raise ValueError(f"Unrecognized EZPass datetime: {combined!r}")
+
+
+def _parse_posted(value: str, tz: ZoneInfo | None) -> datetime | None:
+    """A posting date, or None when the row has none or one this cannot read.
+
+    Unlike the crossing's own date, an unreadable posting date does not fail
+    the row: it only measures how late the crossing posted, and a statement
+    whose crossings could not be imported over it would be the worse loss. The
+    extension's log says which key it was read from, so a misread is traceable.
+    """
+    if not value:
+        return None
+    try:
+        return _parse_datetime(value, "", tz)
+    except ValueError:
+        return None
 
 
 def _classify_tag_plate(value: str) -> tuple[str | None, str | None]:
@@ -223,6 +245,9 @@ def parse_ezpass_csv(
             if not plaza:
                 raise ValueError("could not determine plaza name")
 
+            posted_raw = (row.get(headers["posted"]) or "").strip() if "posted" in headers else ""
+            posted_at = _parse_posted(posted_raw, tz)
+
             tag_plate_raw = row[headers["tag_plate"]]
             transponder_id, license_plate = _classify_tag_plate(tag_plate_raw)
 
@@ -240,6 +265,7 @@ def parse_ezpass_csv(
                     license_plate=license_plate,
                     agency=agency or None,
                     entry_plaza=entry_plaza or None,
+                    posted_at=posted_at,
                 )
             )
 

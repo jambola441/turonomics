@@ -32,6 +32,14 @@ export interface SendTollsResult {
   result: ImportResult | null;
   source: "api" | "none";
   rowCount: number;
+  /**
+   * The key names the E-ZPass rows carried (names only, never values), so the
+   * first real read shows which one holds the posting date.
+   */
+  rowKeys?: string[];
+  /** Which key the posting date was read from, and on how many crossings. */
+  postedKeys?: string[];
+  postedCount?: number;
   /** Why the run stopped, in words for the operator. */
   problem?: string;
 }

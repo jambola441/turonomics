@@ -36,6 +36,10 @@ class EZPassToll(BaseModel):
     # Thruway exit depending on this, so locating it needs it.
     agency: str | None = None
     entry_plaza: str | None = None
+    # When E-ZPass posted the crossing to the account, where the source says.
+    # Not part of the crossing's identity (``fingerprint`` leaves it out), so a
+    # read that carries it matches the row an older read left without it.
+    posted_at: datetime | None = None
 
     @field_validator("license_plate")
     @classmethod

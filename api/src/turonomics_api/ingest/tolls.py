@@ -51,6 +51,9 @@ class ImportResult:
     # Crossings already on file that this statement told the agency of —
     # statements imported before it was kept are filled in by re-importing.
     described: int = 0
+    # Crossings already on file that this statement gave a posting date, which
+    # is how one read of the last twelve months backfills history.
+    posted: int = 0
 
     def summary(self) -> str:
         tags = f", {len(self.unknown_tags)} unknown tag(s)" if self.unknown_tags else ""
@@ -308,6 +311,9 @@ def import_tolls(
                 result.described += 1
             if known.entry_plaza is None and toll.entry_plaza:
                 known.entry_plaza = toll.entry_plaza
+            if known.posted_at is None and toll.posted_at is not None:
+                known.posted_at = toll.posted_at
+                result.posted += 1
             continue
 
         vehicle = _vehicle_for(session, toll)
@@ -337,6 +343,7 @@ def import_tolls(
                 license_plate=toll.license_plate,
                 agency=toll.agency,
                 entry_plaza=toll.entry_plaza,
+                posted_at=toll.posted_at,
                 vehicle_id=vehicle.id if vehicle else None,
                 trip_id=trip.id if trip else None,
             )

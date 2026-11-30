@@ -90,7 +90,9 @@ INSTRUCTIONS = (
     "until the operator reads it and presses Send on the site, so say that it is a "
     "draft and is waiting for them. file_toll_invoice files a rental's tolls on Turo; "
     "start from next_to_file, and refresh E-ZPass first with read_ezpass if the newest "
-    "crossings are old. propose_filing instead puts a rental in front of the operator "
+    "crossings are old; it waits until E-ZPass data reaches some days past the rental's "
+    "end, and toll_posting_lag measures how late crossings really post. "
+    "propose_filing instead puts a rental in front of the operator "
     "on the invoices page for them to file. fleet shows each car, where it is parked and its "
     "tasks, each with its kind, when it is due and who it is assigned to; confirm_parking, "
     "complete_task, reopen_task and mark_charge_checked change "
@@ -877,6 +879,19 @@ def tool_plan_visits(session: Session, auth: str, args: dict[str, Any]) -> dict[
         raise _ToolError(str(exc)) from exc
 
 
+def tool_toll_posting_lag(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api import posting_lag
+
+    days = args.get("days", 365)
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 3660:
+        raise _ToolError("days is a whole number of days to look back, 1 to 3660")
+    after = args.get("late_after_days")
+    if after is not None and (isinstance(after, bool) or not isinstance(after, int) or after < 0):
+        raise _ToolError("late_after_days is a whole number of days, 0 or more")
+    return posting_lag.posting_lag(session, days=days, late_after_days=after,
+                                   now=datetime.now(UTC))
+
+
 def tool_mark_charge_checked(
     session: Session, auth: str, args: dict[str, Any]
 ) -> dict[str, Any]:
@@ -932,10 +947,10 @@ def _proposal_view(proposal: Any) -> dict[str, Any]:
 
 
 # E-ZPass posts a crossing days after it happens. A rental is filed directly
-# only once the newest crossing on record is this far past its end, so what
-# is filed is all there is; inside the window's last days it is filed with
-# what there is rather than lost.
-SETTLED_AFTER = timedelta(days=3)
+# only once the newest crossing on record is TOLL_SETTLED_AFTER_DAYS past its
+# end (settings.toll_settled_after_days; toll_posting_lag measures what it
+# should be), so what is filed is all there is; inside the window's last days
+# it is filed with what there is rather than lost.
 FILE_ANYWAY_DAYS = 7
 
 
@@ -946,7 +961,9 @@ def tool_file_toll_invoice(session: Session, auth: str, args: dict[str, Any]) ->
     from turonomics_api.routers import turo_changes
     from turonomics_api.routers.commands import CommandIn, command_out, queue_command
     from turonomics_api.routers.invoices import fileable_invoice, ledger
+    from turonomics_api.settings import toll_settled_after_days
 
+    settled_after = timedelta(days=toll_settled_after_days())
     trip_id = _uuid(args.get("trip_id"))
     trip = session.get(Trip, trip_id)
     if trip is None or not trip.turo_trip_id:
@@ -957,12 +974,12 @@ def tool_file_toll_invoice(session: Session, auth: str, args: dict[str, Any]) ->
     row = next((r for r in ledger(session).rows if r.trip_id == trip_id), None)
     days_left = row.days_left if row is not None else None
     newest = session.scalar(select(func.max(Toll.occurred_at)))
-    settled = newest is not None and newest >= trip.ends_at + SETTLED_AFTER
+    settled = newest is not None and newest >= trip.ends_at + settled_after
     if not settled and (days_left is None or days_left > FILE_ANYWAY_DAYS):
         seen = newest.date().isoformat() if newest else "nothing yet"
         raise _ToolError(
             f"E-ZPass data reaches {seen}; crossings post days late, so this rental is filed "
-            f"once it reaches {(trip.ends_at + SETTLED_AFTER).date().isoformat()} "
+            f"once it reaches {(trip.ends_at + settled_after).date().isoformat()} "
             "(read_ezpass refreshes it), or in the last "
             f"{FILE_ANYWAY_DAYS} days of the window whatever it reaches"
         )
@@ -1214,6 +1231,27 @@ TOOLS: dict[str, tuple[Tool, dict[str, Any]]] = {
             "filter": {"type": "string", "enum": ["open", "no_rental", "all"]},
             "trip_id": {"type": "string"},
             "limit": _LIMIT,
+        }),
+    }),
+    "toll_posting_lag": (tool_toll_posting_lag, {
+        "title": "How late E-ZPass posts a crossing",
+        "description": (
+            "The lag between a crossing and E-ZPass posting it to the account, in whole "
+            "days, for the crossings of the last `days` days (default 365) whose posting "
+            "date is on file: count, median, p90, p95, p99 and max, overall and by "
+            "agency. late counts the crossings (and their cents and rentals) that posted "
+            "more than late_after_days after their rental ended (default: the current "
+            "wait, settled_after_days), which a rental filed at that wait misses. "
+            "without_posting_date is how many have no posting date yet (read before "
+            "extension 1.24.0; read_ezpass fills them in); posted_before_crossing above "
+            "zero means the posting date is being read from the wrong field. Only reads."
+        ),
+        "inputSchema": _schema({
+            "days": {"type": "integer", "minimum": 1, "maximum": 3660,
+                     "description": "How far back to look, by crossing date."},
+            "late_after_days": {"type": "integer", "minimum": 0,
+                                "description": "N in 'posted more than N days after its "
+                                               "rental ended'."},
         }),
     }),
     "tickets": (tool_tickets, {

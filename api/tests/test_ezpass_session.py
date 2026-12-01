@@ -224,3 +224,30 @@ def test_extension_status_carries_the_session_and_when_it_was_checked(
     assert tool["state"] == "out"
     assert datetime.fromisoformat(tool["checked_at"]) == NOW - timedelta(hours=2)
     assert datetime.fromisoformat(tool["last_seen_in_at"]) == NOW - timedelta(hours=5)
+
+
+def test_only_the_active_browsers_looks_are_kept(api_client, session) -> None:
+    """A second copy of the extension, logged out of E-ZPass on another
+    computer, reported "out" every keepalive and flipped the state the reads
+    depend on."""
+    mini = {"X-Extension-Browser": "mini-0000-0000"}
+    laptop = {"X-Extension-Browser": "laptop-0000-0000"}
+    api_client.post("/api/commands/claim", headers=mini)
+    api_client.post("/api/commands/claim", headers=laptop)
+    api_client.put("/api/commands/browsers/active", json={"browser_id": "mini-0000-0000"})
+
+    check = {"at": (NOW - timedelta(hours=1)).isoformat(), "state": "in", "source": "keepalive"}
+    kept = api_client.post("/api/ezpass/session", json={"checks": [check]}, headers=mini)
+    assert kept.json()["recorded"] == 1
+
+    out = {"at": NOW.isoformat(), "state": "out", "source": "keepalive"}
+    for other in (laptop, {}):
+        dropped = api_client.post("/api/ezpass/session", json={"checks": [out]}, headers=other)
+        assert dropped.status_code == 200 and dropped.json()["recorded"] == 0
+        assert dropped.json()["session"]["state"] == "in"
+    assert api_client.get("/api/ezpass/session").json()["state"] == "in"
+    assert said(session) == []
+
+    api_client.put("/api/commands/browsers/active", json={"browser_id": None})
+    freed = api_client.post("/api/ezpass/session", json={"checks": [out]}, headers=laptop)
+    assert freed.json()["recorded"] == 1

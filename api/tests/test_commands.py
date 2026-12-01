@@ -297,3 +297,129 @@ def test_a_draft_says_whether_the_ledger_would_file_it(api_client, session, rent
     session.commit()
     held = api_client.get(f"/api/invoices/{rental.id}/draft").json()
     assert held["fileable"] is False and "$140.40" in held["held_because"]
+
+
+# --- More than one browser with the extension -------------------------------
+
+MINI = {"X-Extension-Browser": "mini-0000-0000", "X-Extension-Version": "1.25.0",
+        "X-Extension-Name": "Chrome 142 on mac"}
+LAPTOP = {"X-Extension-Browser": "laptop-0000-0000", "X-Extension-Version": "1.25.0"}
+OLD = {"X-Extension-Version": "1.22.2"}
+
+
+def _use(client, browser_id):
+    return client.put("/api/commands/browsers/active", json={"browser_id": browser_id})
+
+
+@requires_db
+def test_with_no_active_browser_whichever_asks_first_is_handed_the_command(api_client) -> None:
+    api_client.post("/api/commands/claim", headers=MINI)
+    _queue(api_client, "tolls")
+    assert api_client.post("/api/commands/claim", headers=OLD).status_code == 200
+
+
+@requires_db
+def test_each_browser_that_asks_is_listed(api_client) -> None:
+    api_client.post("/api/commands/claim", headers=MINI)
+    api_client.post("/api/commands/claim", headers=LAPTOP)
+    api_client.post("/api/commands/claim", headers=OLD)
+    browsers = api_client.get("/api/commands").json()["browsers"]
+    assert {b["id"] for b in browsers} == {"mini-0000-0000", "laptop-0000-0000"}
+    mini = next(b for b in browsers if b["id"] == "mini-0000-0000")
+    assert mini["name"] == "Chrome 142 on mac" and mini["version"] == "1.25.0"
+    assert mini["listening"] is True and mini["active"] is False
+
+
+@requires_db
+def test_only_the_active_browser_is_handed_commands(api_client) -> None:
+    api_client.post("/api/commands/claim", headers=MINI)
+    api_client.post("/api/commands/claim", headers=LAPTOP)
+    assert _use(api_client, "mini-0000-0000").status_code == 200
+    queued = _queue(api_client, "tolls").json()
+
+    for other in (LAPTOP, OLD, {}):
+        standby = api_client.post("/api/commands/claim", headers=other)
+        assert standby.status_code == 204 and standby.headers["X-Extension-Standby"] == "1"
+    claimed = api_client.post("/api/commands/claim", headers=MINI)
+    assert claimed.status_code == 200 and claimed.json()["id"] == queued["id"]
+
+
+@requires_db
+def test_listening_is_about_the_active_browser_alone(api_client, session) -> None:
+    """The copy standing by keeps asking; that must not read as listening, nor
+    put its version in place of the active one's."""
+    api_client.post("/api/commands/claim", headers=MINI)
+    _use(api_client, "mini-0000-0000")
+    checkin = session.get(ExtensionCheckin, 1)
+    checkin.seen_at = NOW - td(minutes=5)
+    session.commit()
+
+    api_client.post("/api/commands/claim", headers=OLD)
+    out = api_client.get("/api/commands").json()
+    assert out["listening"] is False and out["extension_version"] == "1.25.0"
+
+    api_client.post("/api/commands/claim", headers=MINI)
+    assert api_client.get("/api/commands").json()["listening"] is True
+
+
+@requires_db
+def test_choosing_another_browser_moves_it_and_none_frees_it(api_client) -> None:
+    api_client.post("/api/commands/claim", headers=MINI)
+    api_client.post("/api/commands/claim", headers=LAPTOP)
+    _use(api_client, "mini-0000-0000")
+    moved = _use(api_client, "laptop-0000-0000").json()
+    assert [b["id"] for b in moved if b["active"]] == ["laptop-0000-0000"]
+    assert moved[0]["id"] == "laptop-0000-0000", "the active one is listed first"
+
+    _queue(api_client, "tolls")
+    assert api_client.post("/api/commands/claim", headers=MINI).status_code == 204
+    freed = _use(api_client, None).json()
+    assert not any(b["active"] for b in freed)
+    assert api_client.post("/api/commands/claim", headers=OLD).status_code == 200
+
+
+@requires_db
+def test_a_browser_that_never_asked_cannot_be_chosen(api_client) -> None:
+    api_client.post("/api/commands/claim", headers=MINI)
+    _use(api_client, "mini-0000-0000")
+    assert _use(api_client, "nobody-0000-0000").status_code == 404
+    active = [b for b in api_client.get("/api/commands").json()["browsers"] if b["active"]]
+    assert [b["id"] for b in active] == ["mini-0000-0000"], "the refusal changed nothing"
+
+
+@requires_db
+def test_an_id_that_is_not_one_is_not_kept(api_client) -> None:
+    api_client.post("/api/commands/claim", headers={"X-Extension-Browser": "<script>"})
+    api_client.post("/api/commands/claim", headers={"X-Extension-Browser": "short"})
+    assert api_client.get("/api/commands").json()["browsers"] == []
+
+
+@requires_db
+def test_choosing_a_browser_needs_the_token(api_client, monkeypatch) -> None:
+    api_client.post("/api/commands/claim", headers=MINI)
+    monkeypatch.setenv("TOLLS_TOKEN", "s3cret")
+    assert _use(api_client, "mini-0000-0000").status_code == 401
+    assert api_client.put(
+        "/api/commands/browsers/active",
+        json={"browser_id": "mini-0000-0000"},
+        headers={"Authorization": "Bearer s3cret"},
+    ).status_code == 200
+
+
+@requires_db
+def test_a_browser_long_gone_is_not_listed_unless_it_is_the_active_one(
+    api_client, session
+) -> None:
+    from turonomics_api.db.models import ExtensionBrowser
+
+    api_client.post("/api/commands/claim", headers=MINI)
+    api_client.post("/api/commands/claim", headers=LAPTOP)
+    for browser in session.scalars(commands_router.select(ExtensionBrowser)):
+        browser.seen_at = NOW - commands_router.BROWSERS_SHOWN_FOR - td(days=1)
+    session.commit()
+    assert api_client.get("/api/commands").json()["browsers"] == []
+    session.get(ExtensionBrowser, "mini-0000-0000").active = True
+    session.commit()
+    assert [b["id"] for b in api_client.get("/api/commands").json()["browsers"]] == [
+        "mini-0000-0000"
+    ]

@@ -112,6 +112,8 @@ INSTRUCTIONS = (
     "estimates, neither can see whether a space is free, and a car whose side is "
     "unconfirmed is listed as needs_confirming, not planned around. pull_from_turo and read_ezpass ask the "
     "operator's browser extension to refresh the data; they only read. "
+    "When the extension is loaded in more than one browser, extension_status lists "
+    "them and use_browser makes one the only one that is handed commands. "
     "read_turo_setting and change_turo_setting read and change Turo's own listing and "
     "account settings (guest instructions, description, extras, trip rules, business "
     "hours and the like) through the extension; every change reports before and after "
@@ -527,6 +529,22 @@ def tool_extension_status(session: Session, auth: str, args: dict[str, Any]) -> 
 
     return _dump(list_commands(session, limit=_limit(args.get("limit"), 10, 50)),
                  exclude={"token_required"})
+
+
+def tool_use_browser(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
+    from turonomics_api.routers.commands import set_active_browser
+
+    if "browser_id" not in args:
+        raise _ToolError("browser_id is one of extension_status's browsers[].id, or null")
+    browser_id = args["browser_id"]
+    if browser_id is not None and not isinstance(browser_id, str):
+        raise _ToolError("browser_id is one of extension_status's browsers[].id, or null")
+    try:
+        browsers = set_active_browser(session, browser_id, datetime.now(UTC))
+    except ValueError as exc:
+        raise _ToolError(str(exc)) from exc
+    session.commit()
+    return {"browsers": [_dump(b) for b in browsers]}
 
 
 def _draft_view(draft: Any) -> dict[str, Any]:
@@ -1307,9 +1325,30 @@ TOOLS: dict[str, tuple[Tool, dict[str, Any]]] = {
             "was last asked to do (pull from Turo, read E-ZPass, file) with the result. "
             "ezpass_session says whether that Chrome is logged in to E-ZPass (state in or "
             "out), when that was last checked, since when, and why an automatic login "
-            "stopped if one was tried."
+            "stopped if one was tried. browsers lists every browser the extension has "
+            "asked from in the last 30 days: its id, what it calls itself, its version, "
+            "when it last asked and whether it is the active one. While one is active "
+            "only it is handed commands and listening is about it alone; while none is, "
+            "whichever browser asks first takes each command."
         ),
         "inputSchema": _schema({"limit": _LIMIT}),
+    }),
+    "use_browser": (tool_use_browser, {
+        "title": "Choose the browser that runs commands",
+        "description": (
+            "Make one of extension_status's browsers the active one: from then on only "
+            "it is handed commands (pull from Turo, read E-ZPass, file, send, change a "
+            "setting) and only its looks at the E-ZPass session are kept. Every other "
+            "copy of the extension, on another computer or in an old profile, stands "
+            "by, as does one too old to say which browser it is (before 1.25.0). "
+            "browser_id null goes back to any browser taking commands. Choosing "
+            "another, or null, undoes it."
+        ),
+        "inputSchema": _schema({
+            "browser_id": {"type": ["string", "null"],
+                           "description": "From extension_status's browsers[].id, or null."},
+        }, ["browser_id"]),
+        "annotations": WRITES,
     }),
     "fleet": (tool_fleet, {
         "title": "The fleet",

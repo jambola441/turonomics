@@ -45,7 +45,9 @@ from sqlalchemy import (
     Text,
     Time,
     UniqueConstraint,
+    false,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
@@ -1171,3 +1173,33 @@ class ExtensionCheckin(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     version: Mapped[str | None] = mapped_column(String(20))
+
+
+class ExtensionBrowser(Base):
+    """One browser the extension is loaded in, by the id that copy made up
+    for itself the first time it ran.
+
+    More than one can hold the token: a second computer, an old profile.
+    Before this each was indistinguishable from the others, and whichever
+    asked first took the command, including a copy not logged in to E-ZPass.
+    At most one row is ``active``; while one is, only it is handed commands
+    and only its looks at the E-ZPass session are kept."""
+
+    __tablename__ = "extension_browser"
+    __table_args__ = (
+        # At most one active browser, held by the database rather than by care.
+        Index(
+            "ix_extension_browser_one_active",
+            "active",
+            unique=True,
+            postgresql_where=text("active"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # What the copy calls itself ("Chrome 142 on mac"), for telling two apart.
+    name: Mapped[str | None] = mapped_column(String(80))
+    version: Mapped[str | None] = mapped_column(String(20))
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    active: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())

@@ -10,6 +10,7 @@
  *          point of it is not having to remember to do this by hand.
  */
 
+import { browserId, describeStanding, type ListedBrowser } from "./browser.js";
 import { describeSession, OBSTACLES, readRelogin, readSession } from "./ezpass-session.js";
 import { describeFiling, describePull } from "./turo.js";
 import type { MessageType, SendTollsResult, TuroTrip } from "./types.js";
@@ -440,3 +441,68 @@ saveSettingsBtn.addEventListener("click", async () => {
   settingsSavedEl.classList.remove("hidden");
   setTimeout(() => settingsSavedEl.classList.add("hidden"), 1500);
 });
+
+// ---------------------------------------------------------------------------
+// Which browser runs what the site asks for
+// ---------------------------------------------------------------------------
+
+const browserStandingEl = document.getElementById("browserStanding") as HTMLDivElement;
+const useThisBrowserBtn = document.getElementById("useThisBrowser") as HTMLButtonElement;
+
+async function apiSettings(): Promise<{ apiBase: string; headers: Record<string, string> }> {
+  const stored = await chrome.storage.local.get(["apiBase", "tollsToken"]);
+  const token = String(stored.tollsToken || "");
+  return {
+    apiBase: String(stored.apiBase || "https://turonomics.onrender.com").replace(/\/$/, ""),
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  };
+}
+
+function showStanding(browsers: ListedBrowser[] | undefined, mine: string): void {
+  const { text, offer } = describeStanding(browsers, mine);
+  browserStandingEl.textContent = text;
+  useThisBrowserBtn.classList.toggle("hidden", !offer);
+}
+
+async function loadStanding(): Promise<void> {
+  try {
+    const { apiBase } = await apiSettings();
+    const response = await fetch(`${apiBase}/api/commands?limit=1`);
+    if (!response.ok) throw new Error(`the API answered ${response.status}`);
+    const data = (await response.json()) as { browsers?: ListedBrowser[] };
+    showStanding(data.browsers, await browserId());
+  } catch (error) {
+    browserStandingEl.textContent =
+      `Could not ask which browser runs commands: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+useThisBrowserBtn.addEventListener("click", async () => {
+  useThisBrowserBtn.disabled = true;
+  try {
+    const { apiBase, headers } = await apiSettings();
+    const mine = await browserId();
+    const response = await fetch(`${apiBase}/api/commands/browsers/active`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ browser_id: mine }),
+    });
+    if (response.status === 404) {
+      // Chosen before this browser has asked for work once, so the API has
+      // not heard of it. The worker asks every few seconds.
+      throw new Error("the site has not heard from this browser yet; try again in a few seconds");
+    }
+    if (!response.ok) throw new Error(`the API answered ${response.status}`);
+    showStanding((await response.json()) as ListedBrowser[], mine);
+  } catch (error) {
+    browserStandingEl.textContent =
+      `Not changed: ${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    useThisBrowserBtn.disabled = false;
+  }
+});
+
+void loadStanding();

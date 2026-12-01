@@ -79,6 +79,7 @@ import {
   type SessionProbe,
   type SessionRecord,
 } from "./ezpass-session.js";
+import { browserHeaders } from "./browser.js";
 import { openTab, serialiser, type TabOpener } from "./tabs.js";
 import { runSetting } from "./turo-settings.js";
 import type { TuroCall, TuroReply } from "./turo-settings.js";
@@ -1260,6 +1261,9 @@ async function runCommands(): Promise<void> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "X-Extension-Version": chrome.runtime.getManifest().version,
+      // Which browser this is: the API hands commands only to the one marked
+      // active, when one is, and tells the rest there is nothing.
+      ...(await browserHeaders()),
       ...(tollsToken ? { Authorization: `Bearer ${tollsToken}` } : {}),
     };
     for (let i = 0; i < 5; i++) {
@@ -1786,6 +1790,9 @@ async function reportChecks(): Promise<void> {
       headers: {
         "Content-Type": "application/json",
         "X-Extension-Version": chrome.runtime.getManifest().version,
+        // A browser standing by has its looks dropped by the API: they are
+        // about its own E-ZPass session, not the one the reads run in.
+        ...(await browserHeaders()),
         ...(tollsToken ? { Authorization: `Bearer ${tollsToken}` } : {}),
       },
       body: JSON.stringify({

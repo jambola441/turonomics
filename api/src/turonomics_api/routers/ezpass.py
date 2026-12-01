@@ -19,6 +19,7 @@ from turonomics_api import ezpass_session
 from turonomics_api.db.base import get_session
 from turonomics_api.notify.alerts import ezpass_alerts
 from turonomics_api.notify.dispatch import DispatchResult, send_once
+from turonomics_api.routers.commands import browser_id_from, stands_by
 from turonomics_api.routers.tolls import require_token
 
 log = logging.getLogger("turonomics.routers.ezpass")
@@ -57,9 +58,16 @@ def report_session(
     session: DbSession,
     authorization: Annotated[str | None, Header()] = None,
     x_extension_version: Annotated[str | None, Header()] = None,
+    x_extension_browser: Annotated[str | None, Header()] = None,
 ) -> ChecksOut:
     require_token(authorization)
     now = datetime.now(UTC)
+    if stands_by(session, browser_id_from(x_extension_browser)):
+        # Another browser is the active one. What this one sees of its own
+        # E-ZPass session says nothing about the one the reads run in, and
+        # kept, it would have the state flip between the two. Answered as
+        # taken so the browser stops re-sending them.
+        return ChecksOut(recorded=0, session=ezpass_session.session_out(session))
     recorded = 0
     for check in sorted(payload.checks, key=lambda c: c.at):
         at = check.at if check.at.tzinfo else check.at.replace(tzinfo=UTC)

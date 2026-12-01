@@ -173,7 +173,7 @@ WRITERS = {"draft_message", "propose_filing", "confirm_parking", "complete_task"
            "change_turo_setting", "undo_turo_change", "file_toll_invoice",
            "add_rental", "remove_rental", "mark_tolls_recovered",
            "add_task", "assign_task", "remove_task", "add_person", "remove_person",
-           "set_alert_channel", "test_imessage"}
+           "set_alert_channel", "test_imessage", "use_browser"}
 # Marked destructive: a filing asks a guest for money, and a removed rental or
 # task comes back only under a new id.
 DESTRUCTIVE = {"file_toll_invoice", "remove_rental", "remove_task"}
@@ -336,6 +336,33 @@ def test_tolls_open_nobodys_or_one_rentals(api_client, token, fleet, session) ->
 def test_extension_status_says_whether_it_is_listening(api_client, token) -> None:
     out = data(api_client, "extension_status")
     assert out["listening"] is False and out["commands"] == []
+
+
+@requires_db
+def test_use_browser_makes_one_active_and_null_frees_it(api_client, session, token) -> None:
+    from turonomics_api.db.models import ExtensionBrowser
+
+    now = datetime.now(UTC)
+    for name in ("mini-0000-0000", "laptop-0000-0000"):
+        session.add(ExtensionBrowser(id=name, version="1.25.0", first_seen_at=now,
+                                     seen_at=now, active=False))
+    session.commit()
+    assert [b["active"] for b in data(api_client, "extension_status")["browsers"]] == [
+        False, False]
+
+    chosen = data(api_client, "use_browser", browser_id="laptop-0000-0000")["browsers"]
+    assert [(b["id"], b["active"]) for b in chosen] == [
+        ("laptop-0000-0000", True), ("mini-0000-0000", False)]
+    listed = data(api_client, "extension_status")["browsers"]
+    assert [b["id"] for b in listed if b["active"]] == ["laptop-0000-0000"]
+
+    for wrong in ({"browser_id": "nobody-0000-0000"}, {"browser_id": 7}, {}):
+        assert call(api_client, "use_browser", **wrong)["isError"] is True
+    still = data(api_client, "extension_status")["browsers"]
+    assert [b["id"] for b in still if b["active"]] == ["laptop-0000-0000"]
+
+    freed = data(api_client, "use_browser", browser_id=None)["browsers"]
+    assert not any(b["active"] for b in freed)
 
 
 # ---------------------------------------------------------------------------

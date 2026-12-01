@@ -103,6 +103,13 @@
           Log back in to E-ZPass with the password Chrome has saved
         </label>
         <div id="ezpassSession" class="subtitle"></div>
+        <!-- With the extension in more than one browser (a second computer,
+             an old profile), the one chosen here is the only one the site
+             hands commands to. The others stand by. -->
+        <div id="browserStanding" class="subtitle"></div>
+        <button id="useThisBrowser" class="btn btn-quiet hidden" type="button">
+          Run the site's commands in this browser
+        </button>
         <button id="saveSettings" class="btn btn-quiet">Save</button>
         <div id="settingsSaved" class="result hidden">Saved.</div>
       </details>

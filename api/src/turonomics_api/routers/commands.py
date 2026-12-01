@@ -29,6 +29,7 @@ What keeps this from being a way to bill a guest twice:
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
@@ -39,7 +40,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from turonomics_api.db.base import get_session
-from turonomics_api.db.models import ExtensionCheckin, ExtensionCommand, MessageDraft, Trip
+from turonomics_api.db.models import (
+    ExtensionBrowser,
+    ExtensionCheckin,
+    ExtensionCommand,
+    MessageDraft,
+    Trip,
+)
 from turonomics_api.ezpass_session import SessionOut as EzpassSessionOut
 from turonomics_api.ezpass_session import session_out as ezpass_session_out
 from turonomics_api.routers.filings import filed_by_hand
@@ -75,6 +82,12 @@ STALE_AFTER = timedelta(minutes=10)
 LISTENING_WITHIN = timedelta(minutes=2)
 CHECKIN_EVERY = timedelta(seconds=20)
 
+# A browser's id is one the extension made up (a UUID); anything else in the
+# header is not kept. One not seen for this long is left out of the list, so a
+# copy that was removed stops being offered.
+BROWSER_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
+BROWSERS_SHOWN_FOR = timedelta(days=30)
+
 
 class CommandIn(BaseModel):
     kind: str
@@ -102,6 +115,16 @@ class CommandOut(BaseModel):
     payload: dict[str, Any] | None = None
 
 
+class BrowserOut(BaseModel):
+    id: str
+    name: str | None
+    version: str | None
+    first_seen_at: datetime
+    seen_at: datetime
+    listening: bool
+    active: bool
+
+
 class CommandsResponse(BaseModel):
     commands: list[CommandOut]
     # Whether an extension has checked in lately, so the site can say before a
@@ -113,6 +136,9 @@ class CommandsResponse(BaseModel):
     # Whether that Chrome is logged in to E-ZPass and when that was last
     # looked at; None until an extension that reports it has checked.
     ezpass_session: EzpassSessionOut | None = None
+    # Every browser the extension has asked from lately. While one is active,
+    # only it is handed commands; while none is, whichever asks first is.
+    browsers: list[BrowserOut] = []
 
 
 class DoneIn(BaseModel):
@@ -146,6 +172,69 @@ def version_at_least(version: str | None, wanted: tuple[int, ...]) -> bool:
     except ValueError:
         return False
     return len(parts) == 3 and parts >= wanted
+
+
+def browser_id_from(header: str | None) -> str | None:
+    """The id a browser sent, or None when it sent none worth keeping."""
+    value = (header or "").strip()
+    return value if BROWSER_ID.fullmatch(value) else None
+
+
+def active_browser(session: Session) -> ExtensionBrowser | None:
+    return session.scalar(select(ExtensionBrowser).where(ExtensionBrowser.active))
+
+
+def stands_by(session: Session, browser_id: str | None) -> bool:
+    """Whether a browser is to be given nothing: another one is the active
+    one. A copy too old to send an id stands by whenever any is active."""
+    active = active_browser(session)
+    return active is not None and active.id != browser_id
+
+
+def _see_browser(
+    session: Session, browser_id: str | None, name: str | None, version: str | None, now: datetime
+) -> None:
+    if browser_id is None:
+        return
+    name = (name or "").strip()[:80] or None
+    version = (version or "").strip()[:20] or None
+    browser = session.get(ExtensionBrowser, browser_id)
+    if browser is None:
+        session.add(
+            ExtensionBrowser(
+                id=browser_id, name=name, version=version, first_seen_at=now, seen_at=now,
+                active=False,
+            )
+        )
+        session.flush()
+    elif (
+        now - browser.seen_at >= CHECKIN_EVERY
+        or (version and version != browser.version)
+        or (name and name != browser.name)
+    ):
+        browser.seen_at = now
+        browser.version = version or browser.version
+        browser.name = name or browser.name
+
+
+def browsers_out(session: Session, now: datetime) -> list[BrowserOut]:
+    rows = session.scalars(
+        select(ExtensionBrowser)
+        .where(ExtensionBrowser.active | (ExtensionBrowser.seen_at >= now - BROWSERS_SHOWN_FOR))
+        .order_by(ExtensionBrowser.active.desc(), ExtensionBrowser.seen_at.desc())
+    ).all()
+    return [
+        BrowserOut(
+            id=b.id,
+            name=b.name,
+            version=b.version,
+            first_seen_at=b.first_seen_at,
+            seen_at=b.seen_at,
+            listening=now - b.seen_at <= LISTENING_WITHIN,
+            active=b.active,
+        )
+        for b in rows
+    ]
 
 
 def _draft_for(session: Session, command: ExtensionCommand) -> MessageDraft | None:
@@ -197,6 +286,7 @@ def list_commands(session: DbSession, limit: int = 10) -> CommandsResponse:
         listening=checkin is not None and now - checkin.seen_at <= LISTENING_WITHIN,
         token_required=token_configured(),
         ezpass_session=ezpass_session_out(session),
+        browsers=browsers_out(session, now),
     )
 
 
@@ -264,15 +354,26 @@ def claim(
     session: DbSession,
     authorization: Annotated[str | None, Header()] = None,
     x_extension_version: Annotated[str | None, Header()] = None,
+    x_extension_browser: Annotated[str | None, Header()] = None,
+    x_extension_name: Annotated[str | None, Header()] = None,
 ) -> CommandOut | Response:
     """The oldest queued command, now running — or 204 if there is none.
 
     Called every few seconds by every browser with the extension, so it is
     also the check-in. Claimed with a row lock that skips locked rows, so two
     browsers never run one command.
+
+    While one browser is marked active, every other one is told there is
+    nothing, and is not the check-in either: "listening" then means the
+    active one is.
     """
     require_token(authorization)
     now = datetime.now(UTC)
+    browser_id = browser_id_from(x_extension_browser)
+    _see_browser(session, browser_id, x_extension_name, x_extension_version, now)
+    if stands_by(session, browser_id):
+        session.commit()
+        return Response(status_code=204, headers={"X-Extension-Standby": "1"})
     checkin = session.get(ExtensionCheckin, 1)
     if checkin is None:
         session.add(ExtensionCheckin(id=1, seen_at=now, version=x_extension_version))
@@ -306,6 +407,50 @@ def claim(
         out.payload = command.payload
     session.commit()
     log.info("command %s claimed: %s", command.id, command.kind)
+    return out
+
+
+class ActiveIn(BaseModel):
+    # None: no browser is the active one, and any of them is handed commands.
+    browser_id: str | None
+
+
+def set_active_browser(
+    session: Session, browser_id: str | None, now: datetime
+) -> list[BrowserOut]:
+    """Make one browser the active one, or none. ValueError names why not."""
+    chosen = None
+    if browser_id is not None:
+        chosen = session.get(ExtensionBrowser, browser_id)
+        if chosen is None:
+            raise ValueError(
+                "no such browser: it has to have asked for work once, from an "
+                "extension new enough to say which browser it is (1.25.0)"
+            )
+    current = active_browser(session)
+    if current is not None and current is not chosen:
+        current.active = False
+        # Before the next one is set: the index allows one active row.
+        session.flush()
+    if chosen is not None:
+        chosen.active = True
+    session.flush()
+    log.info("active browser: %s", browser_id or "none")
+    return browsers_out(session, now)
+
+
+@router.put("/browsers/active", response_model=list[BrowserOut])
+def put_active_browser(
+    payload: ActiveIn,
+    session: DbSession,
+    authorization: Annotated[str | None, Header()] = None,
+) -> list[BrowserOut]:
+    require_token(authorization)
+    try:
+        out = set_active_browser(session, payload.browser_id, datetime.now(UTC))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    session.commit()
     return out
 
 

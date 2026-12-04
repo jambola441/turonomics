@@ -50,13 +50,15 @@ class TicketRow(BaseModel):
     image_url: str | None
     filed_at: datetime | None
     recovered_at: datetime | None
+    # The host took it on; nobody is asked for it.
+    hosts_own_at: datetime | None
 
 
 class TicketsResponse(BaseModel):
     tickets: list[TicketRow]
     # Owed to the city across every ticket.
     due_cents: int
-    # On rentals and not yet recovered from the guest.
+    # On rentals, not yet recovered from the guest and not taken on by the host.
     to_recover_cents: int
     # No rental claims them: the host's, or a rental not yet recorded.
     unattributed_cents: int
@@ -86,6 +88,16 @@ def ticket_row(ticket: Ticket) -> TicketRow:
         image_url=ticket.image_url,
         filed_at=ticket.filed_at,
         recovered_at=ticket.recovered_at,
+        hosts_own_at=ticket.hosts_own_at,
+    )
+
+
+def is_open(ticket: Ticket) -> bool:
+    """Still to be asked of a guest: on a rental, not paid back, not the host's."""
+    return (
+        ticket.trip_id is not None
+        and ticket.recovered_at is None
+        and ticket.hosts_own_at is None
     )
 
 
@@ -99,7 +111,7 @@ def list_tickets(session: Session) -> TicketsResponse:
         tickets=[ticket_row(t) for t in tickets],
         due_cents=sum(t.due_cents for t in tickets),
         to_recover_cents=sum(
-            billable_cents(t) for t in tickets if t.trip_id and t.recovered_at is None
+            billable_cents(t) for t in tickets if is_open(t)
         ),
         unattributed_cents=sum(billable_cents(t) for t in tickets if t.trip_id is None),
         last_seen_at=max((t.last_seen_at for t in tickets), default=None),
@@ -137,5 +149,26 @@ def mark_recovered(
     if ticket is None:
         raise HTTPException(404, "no ticket with that id")
     ticket.recovered_at = None if undo else datetime.now(UTC)
+    if not undo:
+        ticket.hosts_own_at = None
+    session.commit()
+    return ticket_row(ticket)
+
+
+@router.post("/{ticket_id}/hosts-own", response_model=TicketRow)
+def mark_hosts_own(
+    ticket_id: uuid.UUID,
+    session: DbSession,
+    undo: bool = False,
+    authorization: Annotated[str | None, Header()] = None,
+) -> TicketRow:
+    """Record that the host took a ticket on, so no guest is asked, or take that back."""
+    require_token(authorization)
+    ticket = session.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(404, "no ticket with that id")
+    ticket.hosts_own_at = None if undo else datetime.now(UTC)
+    if not undo:
+        ticket.recovered_at = None
     session.commit()
     return ticket_row(ticket)

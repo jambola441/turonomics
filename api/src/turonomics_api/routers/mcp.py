@@ -85,7 +85,10 @@ INSTRUCTIONS = (
     "crossings find the guest; remove_rental deletes one typed in wrongly and returns "
     "add_rental's arguments to put it back. Turo's own rentals cannot be removed. "
     "mark_tolls_recovered marks an off-platform rental's tolls paid back by the guest "
-    "(undo: true takes it back). trip_route gives a rental's tracked drives. "
+    "(undo: true takes it back). mark_ticket_recovered does the same for one ticket "
+    "on an off-platform rental, and mark_ticket_hosts_own records that the host took "
+    "a ticket on, so no guest is asked for it; both leave tickets' open list. "
+    "trip_route gives a rental's tracked drives. "
     "draft_message writes a message to a rental's guest as a draft; it is not sent "
     "until the operator reads it and presses Send on the site, so say that it is a "
     "draft and is waiting for them. file_toll_invoice files a rental's tolls on Turo; "
@@ -500,6 +503,62 @@ def tool_tolls(session: Session, auth: str, args: dict[str, Any]) -> dict[str, A
     }
 
 
+def _ticket_id(value: Any) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(value))
+    except (TypeError, ValueError) as exc:
+        raise _ToolError("ticket_id must be a ticket's id (a UUID); tickets gives them") from exc
+
+
+def tool_mark_ticket_recovered(
+    session: Session, auth: str, args: dict[str, Any]
+) -> dict[str, Any]:
+    from turonomics_api.db.models import Ticket, TripSource
+    from turonomics_api.routers.tickets import mark_recovered
+
+    ticket_id = _ticket_id(args.get("ticket_id"))
+    ticket = session.get(Ticket, ticket_id)
+    if ticket is None:
+        raise _ToolError("no ticket with that id")
+    undo = bool(args.get("undo"))
+    if not undo:
+        if ticket.trip is None:
+            raise _ToolError(
+                "no rental claims that ticket, so there is no guest to have paid it back; "
+                "mark_ticket_hosts_own is for one the host took on"
+            )
+        if ticket.trip.source is not TripSource.manual:
+            # As for tolls: a Turo guest pays through Turo, and ticking it here
+            # would hide a claim still to be made there.
+            raise _ToolError(
+                "that ticket is on a Turo rental: it is paid back through a claim on Turo, "
+                "and only an off-platform rental's is marked here"
+            )
+    data = _dump(mark_recovered(ticket_id, session, undo=undo, authorization=auth))
+    data["recovered"] = not undo
+    return data
+
+
+def tool_mark_ticket_hosts_own(
+    session: Session, auth: str, args: dict[str, Any]
+) -> dict[str, Any]:
+    from fastapi import HTTPException
+
+    from turonomics_api.routers.tickets import mark_hosts_own
+
+    ticket_id = _ticket_id(args.get("ticket_id"))
+    undo = bool(args.get("undo"))
+    try:
+        row = mark_hosts_own(ticket_id, session, undo=undo, authorization=auth)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise _ToolError("no ticket with that id") from exc
+        raise
+    data = _dump(row)
+    data["hosts_own"] = not undo
+    return data
+
+
 def tool_tickets(session: Session, auth: str, args: dict[str, Any]) -> dict[str, Any]:
     from turonomics_api.routers.tickets import get_tickets, sync_now
 
@@ -512,7 +571,10 @@ def tool_tickets(session: Session, auth: str, args: dict[str, Any]) -> dict[str,
     for ticket in data.tickets:
         if trip and ticket.trip_id != trip:
             continue
-        if which == "open" and (ticket.trip_id is None or ticket.recovered_at is not None):
+        if which == "open" and (
+            ticket.trip_id is None or ticket.recovered_at is not None
+            or ticket.hosts_own_at is not None
+        ):
             continue
         if which == "unattributed" and ticket.trip_id is not None:
             continue
@@ -1278,7 +1340,7 @@ TOOLS: dict[str, tuple[Tool, dict[str, Any]]] = {
             "New York City parking tickets and speed, red-light and bus-lane camera tickets "
             "on the fleet's plates, from the city's open data, with the rental each is billed "
             "to (the one that had the car at that minute). filter: open (on a rental, not "
-            "yet recovered; the default), unattributed (no rental claims it: the host's, or "
+            "yet recovered and not taken on by the host; the default), unattributed (no rental claims it: the host's, or "
             "a rental not yet recorded), owed_to_city (still unpaid to the city), all. "
             "due_cents is what the city is owed, penalties included; billable_cents is what "
             "the guest is asked for, the fine as written. refresh reads the city's data now. "
@@ -1290,6 +1352,36 @@ TOOLS: dict[str, tuple[Tool, dict[str, Any]]] = {
             "refresh": {"type": "boolean"},
             "limit": _LIMIT,
         }),
+    }),
+    "mark_ticket_recovered": (tool_mark_ticket_recovered, {
+        "title": "Mark an off-platform rental's ticket paid back",
+        "description": (
+            "Record that the guest of an off-platform rental has paid back one ticket: it "
+            "leaves tickets' open list and to_recover_cents. Refused for a ticket on a Turo "
+            "rental, which is paid back through a claim on Turo, and for one no rental "
+            "claims. It clears a host's-own mark on the same ticket. undo: true takes it "
+            "back."
+        ),
+        "inputSchema": _schema({
+            "ticket_id": {"type": "string", "description": "From tickets."},
+            "undo": {"type": "boolean"},
+        }, ["ticket_id"]),
+        "annotations": WRITES,
+    }),
+    "mark_ticket_hosts_own": (tool_mark_ticket_hosts_own, {
+        "title": "Mark a ticket as the host's own",
+        "description": (
+            "Record that the host took a ticket on, so no guest is asked for it: the car "
+            "was already back when it was written, say. It leaves tickets' open list and "
+            "to_recover_cents; what the city is owed is unchanged. Any ticket can be "
+            "marked, on a Turo rental or not. It clears a recovered mark on the same "
+            "ticket. undo: true takes it back."
+        ),
+        "inputSchema": _schema({
+            "ticket_id": {"type": "string", "description": "From tickets."},
+            "undo": {"type": "boolean"},
+        }, ["ticket_id"]),
+        "annotations": WRITES,
     }),
     "draft_message": (tool_draft_message, {
         "title": "Draft a message to a guest",

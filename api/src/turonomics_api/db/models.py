@@ -957,6 +957,10 @@ class Ticket(Base):
     # As for tolls: asked of the guest or Turo, and paid back.
     filed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The host took it on: on a rental's dates but not the guest's to pay (the
+    # car was already back, say). Nobody is asked for it. Never set together
+    # with recovered_at.
+    hosts_own_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 

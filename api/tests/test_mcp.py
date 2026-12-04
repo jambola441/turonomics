@@ -172,6 +172,7 @@ WRITERS = {"draft_message", "propose_filing", "confirm_parking", "complete_task"
            "reopen_task", "mark_charge_checked", "pull_from_turo", "read_ezpass",
            "change_turo_setting", "undo_turo_change", "file_toll_invoice",
            "add_rental", "remove_rental", "mark_tolls_recovered",
+           "mark_ticket_recovered", "mark_ticket_hosts_own",
            "add_task", "assign_task", "remove_task", "add_person", "remove_person",
            "set_alert_channel", "test_imessage", "use_browser"}
 # Marked destructive: a filing asks a guest for money, and a removed rental or
@@ -199,10 +200,11 @@ def test_nothing_offered_sends_settles_or_refunds(api_client, token) -> None:
 
     The one tool that marks money recovered is for an off-platform rental,
     paid back to the operator directly, and it can be taken back; it refuses a
-    Turo rental (test_a_turo_rentals_tolls_are_not_marked_recovered).
+    Turo rental (test_a_turo_rentals_tolls_are_not_marked_recovered). The one
+    for a ticket is the same (test_tickets.py).
     """
     names = {t["name"] for t in rpc(api_client, "tools/list").json()["result"]["tools"]}
-    names -= {"mark_tolls_recovered"}
+    names -= {"mark_tolls_recovered", "mark_ticket_recovered"}
     for word in ("send", "approve", "recovered", "settle", "refund", "cancel"):
         assert not any(word in name for name in names), word
 

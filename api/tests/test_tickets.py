@@ -303,3 +303,106 @@ def test_claude_reads_them_by_whose_they_are(api_client, session, jolene, monkey
     assert [t["summons_number"] for t in call()["tickets"]] == ["1"], "open: on a rental"
     assert [t["summons_number"] for t in call(filter="unattributed")["tickets"]] == ["2"]
     assert [t["summons_number"] for t in call(trip_id=str(trip.id), filter="all")["tickets"]] == ["1"]
+
+
+def _mcp(api_client, name: str, **arguments: Any) -> dict[str, Any]:
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}
+    result: dict[str, Any] = api_client.post("/mcp", json=body, headers=AUTH).json()["result"]
+    return result
+
+
+def _mcp_data(api_client, name: str, **arguments: Any) -> dict[str, Any]:
+    import json
+
+    result = _mcp(api_client, name, **arguments)
+    assert result["isError"] is False, result
+    data: dict[str, Any] = json.loads(result["content"][0]["text"])
+    return data
+
+
+@requires_db
+def test_a_ticket_the_host_took_on_is_asked_of_nobody_and_back(
+    api_client, session, jolene, monkeypatch
+) -> None:
+    monkeypatch.setenv("TOLLS_TOKEN", "s3cret")
+    turo = rental(session, jolene, SEP8, SEP8 + timedelta(days=1))
+    turo.source = TripSource.extension
+    session.commit()
+    store(session, [row("1", fine="65", penalty="10", due="75")])
+    ticket = _mcp_data(api_client, "tickets")["tickets"][0]
+
+    out = _mcp_data(api_client, "mark_ticket_hosts_own", ticket_id=ticket["id"])
+    assert out["hosts_own"] is True and out["hosts_own_at"] is not None
+    assert out["recovered_at"] is None, "it was not paid back, and does not say so"
+    assert _mcp_data(api_client, "tickets")["tickets"] == [], "no longer open"
+    listed = _mcp_data(api_client, "tickets", filter="all")
+    assert [t["summons_number"] for t in listed["tickets"]] == ["1"], "still on record"
+    assert listed["totals"]["to_recover_cents"] == 0
+    assert listed["totals"]["due_cents"] == 7500, "the city is owed what it was"
+
+    back = _mcp_data(api_client, "mark_ticket_hosts_own", ticket_id=ticket["id"], undo=True)
+    assert back["hosts_own"] is False and back["hosts_own_at"] is None
+    again = _mcp_data(api_client, "tickets")
+    assert len(again["tickets"]) == 1 and again["totals"]["to_recover_cents"] == 6500
+
+
+@requires_db
+def test_an_off_platform_ticket_is_marked_paid_back_and_back(
+    api_client, session, jolene, monkeypatch
+) -> None:
+    monkeypatch.setenv("TOLLS_TOKEN", "s3cret")
+    rental(session, jolene, SEP8, SEP8 + timedelta(days=1))
+    store(session, [row("1"), row("2", at="07:00P")])
+    one, two = sorted(_mcp_data(api_client, "tickets")["tickets"],
+                      key=lambda t: t["summons_number"])
+
+    out = _mcp_data(api_client, "mark_ticket_recovered", ticket_id=one["id"])
+    assert out["recovered"] is True and out["recovered_at"] is not None
+    left = _mcp_data(api_client, "tickets")
+    assert [t["summons_number"] for t in left["tickets"]] == ["2"], "only the one named"
+    assert left["totals"]["to_recover_cents"] == 5000
+
+    back = _mcp_data(api_client, "mark_ticket_recovered", ticket_id=one["id"], undo=True)
+    assert back["recovered"] is False and back["recovered_at"] is None
+    assert len(_mcp_data(api_client, "tickets")["tickets"]) == 2
+
+
+@requires_db
+def test_one_mark_replaces_the_other(api_client, session, jolene, monkeypatch) -> None:
+    monkeypatch.setenv("TOLLS_TOKEN", "s3cret")
+    rental(session, jolene, SEP8, SEP8 + timedelta(days=1))
+    store(session, [row("1")])
+    ticket_id = _mcp_data(api_client, "tickets")["tickets"][0]["id"]
+
+    _mcp_data(api_client, "mark_ticket_hosts_own", ticket_id=ticket_id)
+    paid = _mcp_data(api_client, "mark_ticket_recovered", ticket_id=ticket_id)
+    assert paid["recovered_at"] is not None and paid["hosts_own_at"] is None
+    own = _mcp_data(api_client, "mark_ticket_hosts_own", ticket_id=ticket_id)
+    assert own["hosts_own_at"] is not None and own["recovered_at"] is None
+
+
+@requires_db
+def test_a_ticket_with_no_off_platform_guest_is_not_marked_paid_back(
+    api_client, session, jolene, monkeypatch
+) -> None:
+    monkeypatch.setenv("TOLLS_TOKEN", "s3cret")
+    turo = rental(session, jolene, SEP8, SEP8 + timedelta(days=1))
+    turo.source = TripSource.extension
+    session.commit()
+    store(session, [row("1"), row("2", day="10/01/2026")])
+    on_turo = _mcp_data(api_client, "tickets")["tickets"][0]
+    loose = _mcp_data(api_client, "tickets", filter="unattributed")["tickets"][0]
+
+    refused = _mcp(api_client, "mark_ticket_recovered", ticket_id=on_turo["id"])
+    assert refused["isError"] and "Turo rental" in refused["content"][0]["text"]
+    nobody = _mcp(api_client, "mark_ticket_recovered", ticket_id=loose["id"])
+    assert nobody["isError"] and "no rental claims" in nobody["content"][0]["text"]
+    session.expire_all()
+    assert all(t.recovered_at is None for t in session.query(Ticket))
+
+    for name in ("mark_ticket_recovered", "mark_ticket_hosts_own"):
+        missing = _mcp(api_client, name, ticket_id="00000000-0000-0000-0000-000000000000")
+        assert missing["isError"] and "no ticket" in missing["content"][0]["text"]
+        junk = _mcp(api_client, name, ticket_id="nope")
+        assert junk["isError"] and "ticket_id" in junk["content"][0]["text"]

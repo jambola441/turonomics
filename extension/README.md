@@ -69,11 +69,12 @@ look less like a script; a refusal is a reason to stop.
 
 Three things, all of them about the session and none of them about the tolls:
 
-- **Keep-alive.** Every three hours (`KEEPALIVE_MINUTES` in
+- **Keep-alive.** Every five minutes (`KEEPALIVE_MINUTES` in
   `src/ezpass-session.ts`) the extension asks the site's session route whether
   there is a session, from an e-zpassny.com tab: an open one, or a hidden one it
-  closes after. Nobody knows how long a session really lasts or whether asking
-  extends it, so every look (logged in or out, and when) is kept in extension
+  closes after. At three hours the session was gone by the first look, twice
+  (December 2026), so it is now five minutes, half the idle time the site is said
+  to allow. Whether asking extends the session is still not known, so every look (logged in or out, and when) is kept in extension
   storage and sent to the API. The gap between the first "in" and the next "out"
   is the real lifetime; `extension_status` shows both ends.
 - **Told when it logs out.** When a keep-alive or a read finds the session gone,
@@ -229,6 +230,7 @@ reload.
 |---|---|---|
 | 1.24.0 | build + reload, and an API that has `toll.posted_at` | a read sends each crossing's posting date (when E-ZPass posted it, not when it happened) as a "Posted Date" column, taken from the first of `POSTED_KEYS` the row carries, and reports the rows' key names (names only, never values) in the run's log and the command's result, so the first real read shows which key holds it. The API's `toll_posting_lag` tool measures the lag from it. Older APIs ignore the extra column |
 | 1.25.0 | build + reload, and an API that has `extension_browser` | each copy makes up an id the first time it runs (kept in extension storage) and sends it, with a name like "Chrome 142 on mac", on every claim and E-ZPass session report. Settings in the popup says whether this browser runs the site's commands or stands by, and **Run the site's commands in this browser** makes it the only one that does; the `use_browser` MCP tool does the same from Claude. A copy older than this sends no id and stands by whenever one is chosen. Older APIs ignore the headers |
+| 1.25.1 | build + reload | the E-ZPass keep-alive runs every five minutes instead of every three hours: twice a session logged in by hand was gone by the first three-hourly touch. A week of checks is kept in extension storage instead of about a month's worth of three-hourly ones |
 | 1.23.0 | build + reload, and an API that has `/api/ezpass/session` | keeps the E-ZPass session alive with a touch every three hours and records each one; reports logged in/out to the API, which pushes once per logout; an off-by-default setting to log back in with the password Chrome has saved, stopping at any CAPTCHA, challenge or code; a queued read no longer fails with "No current window" when Chrome has no window open. A challenge page answering in place of the session route is no longer called "logged out" |
 | 1.22.2 | build + reload | the evidence sheet on a toll filing has a map under the tracker near each plaza (water, roads and their names, from the same tiles as the fleet page), and the sheet, now up to about a megabyte, is encoded in pieces so it rasterises. Older versions get the sheet without the map |
 | 1.22.1 | build + reload | price changes wait for Turo's calendar to show the new prices (it lags Turo's own "SUCCESS" by seconds) instead of reporting them failed, and calendar reads go in 60-day pages, which Turo answers: a read or a change over more than 60 days was refused with a 400 |

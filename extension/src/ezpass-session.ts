@@ -22,19 +22,21 @@ export const KEEPALIVE_ALARM = "turonomics-ezpass-keepalive";
 /**
  * How often the session route is touched, in minutes.
  *
- * A guess. Nobody here knows how long an E-ZPass session with "Keep me Logged
- * In" ticked lasts, or whether asking the session route extends it at all. So
- * every touch is recorded (logged in or out, and when) in extension storage
- * and sent to the API: after a few logouts the gap between the first logged-in
- * check and the first logged-out one is the real lifetime, and this number can
- * be set from evidence.
+ * Still a guess, but a measured one. At 180 the session did not survive to
+ * the first touch, twice: logged in by hand on Dec 1 and Dec 4 2026, found
+ * logged out at the next touch three hours later both times. The site is
+ * said to drop an idle session after about ten minutes, so the touch now
+ * comes at half that: at ten it would race the timeout. Whether a touch extends the session is still not
+ * known: every one is recorded (logged in or out, and when) in extension
+ * storage and sent to the API, and if a session now outlives three hours the
+ * touch is what kept it.
  */
-export const KEEPALIVE_MINUTES = 180;
+export const KEEPALIVE_MINUTES = 5;
 /** The first touch after install or start-up, so there is a measurement the same day. */
-export const KEEPALIVE_FIRST_MINUTES = 5;
+export const KEEPALIVE_FIRST_MINUTES = 2;
 
-/** How many checks are kept in extension storage. A month at one every three hours is 240. */
-export const CHECK_HISTORY = 300;
+/** How many checks are kept in extension storage. A week at one every five minutes is 2016. */
+export const CHECK_HISTORY = 2100;
 
 export type SessionState = "in" | "out" | "unknown";
 export type CheckSource = "keepalive" | "read" | "relogin";

@@ -103,6 +103,7 @@ class DetailsResponse(BaseModel):
     unknown: list[str]
     retimed: list[str]
     wrong_plate: list[str]
+    recarred: list[str] = []
     # Crossings that found a rental once the times moved, and invoices that
     # could be reconciled as a result.
     tolls_rematched: int
@@ -177,7 +178,7 @@ def post_details(
     # free, and a pull that changed nothing should read as having changed
     # nothing.
     rematched = 0
-    if result.retimed:
+    if result.retimed or result.recarred:
         rematched = rematch_unattributed(session)
         rematch_tickets(session)
         relink_invoices(session, now=now)
@@ -195,6 +196,8 @@ def post_details(
     )
     for line in result.retimed:
         log.info("turo pull: booking moved — %s", line)
+    for line in result.recarred:
+        log.info("turo pull: moved to the car Turo has — %s", line)
     for line in result.wrong_plate:
         log.warning("turo pull: plate disagrees — %s", line)
 
@@ -205,6 +208,7 @@ def post_details(
         unknown=result.unknown,
         retimed=result.retimed,
         wrong_plate=result.wrong_plate,
+        recarred=result.recarred,
         tolls_rematched=rematched,
         invoice_hubs=hubs,
         grace_periods=describe_grace_periods(session),

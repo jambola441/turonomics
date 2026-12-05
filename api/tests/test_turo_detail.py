@@ -240,6 +240,80 @@ def test_a_plate_that_disagrees_is_reported_and_not_corrected(session, trip) -> 
     assert trip.vehicle_id == before
 
 
+@pytest.fixture()
+def jolene(session):
+    car = Vehicle(
+        nickname="Jolene", make="Toyota", model="Corolla", year=2025, plate="LZB1234"
+    )
+    session.add(car)
+    session.flush()
+    return car
+
+
+@requires_db
+def test_a_rental_not_yet_started_follows_the_car_turo_has(session, trip, jolene) -> None:
+    """The host swapped the car on Turo before pickup. Nothing has been driven,
+    so there is nothing to bill wrongly, and the run sheet has to ready the
+    right car."""
+    trip.starts_at = NOW + timedelta(days=1)
+    trip.ends_at = NOW + timedelta(days=3)
+    trip.state = TripState.upcoming
+    session.flush()
+    result = DetailResult()
+    parsed = parse_detail(
+        _detail(
+            reservation=trip.turo_trip_id,
+            start=trip.starts_at,
+            end=trip.ends_at,
+            plate="lzb 1234",
+        )
+    )
+    assert parsed is not None
+    apply_detail(session, parsed, now=NOW, result=result)
+    session.flush()
+    assert trip.vehicle_id == jolene.id
+    assert result.recarred == ["58358939: Jerry -> Jolene"]
+    assert result.wrong_plate == []
+
+
+@requires_db
+def test_a_rental_already_started_stays_on_its_car(session, trip, jolene) -> None:
+    """Jolene is in the fleet, but the rental has run: its crossings are billed
+    to this guest, so the disagreement is reported and nothing moves."""
+    before = trip.vehicle_id
+    result = DetailResult()
+    parsed = parse_detail(_detail(reservation=trip.turo_trip_id, plate="LZB1234"))
+    assert parsed is not None
+    apply_detail(session, parsed, now=NOW, result=result)
+    assert trip.vehicle_id == before
+    assert result.recarred == []
+    assert len(result.wrong_plate) == 1
+
+
+@requires_db
+def test_a_plate_this_fleet_does_not_have_moves_nothing_even_before_pickup(
+    session, trip
+) -> None:
+    trip.starts_at = NOW + timedelta(days=1)
+    trip.ends_at = NOW + timedelta(days=3)
+    session.flush()
+    before = trip.vehicle_id
+    result = DetailResult()
+    parsed = parse_detail(
+        _detail(
+            reservation=trip.turo_trip_id,
+            start=trip.starts_at,
+            end=trip.ends_at,
+            plate="XYZ9999",
+        )
+    )
+    assert parsed is not None
+    apply_detail(session, parsed, now=NOW, result=result)
+    assert trip.vehicle_id == before
+    assert result.recarred == []
+    assert len(result.wrong_plate) == 1
+
+
 @requires_db
 def test_a_plate_matching_but_spaced_differently_is_not_a_disagreement(
     session, trip

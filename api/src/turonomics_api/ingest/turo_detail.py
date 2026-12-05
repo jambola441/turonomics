@@ -33,7 +33,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from turonomics_api.db.models import Trip, TripState
+from turonomics_api.db.models import Trip, TripState, Vehicle
+from turonomics_api.plates import normalize_plate
 
 log = logging.getLogger("turonomics.ingest.turo_detail")
 
@@ -130,8 +131,12 @@ class DetailResult:
     # Where Turo's booking disagrees with what the email said, which is the
     # entire reason for pulling this.
     retimed: list[str] = field(default_factory=list)
-    # A plate that is not the one this app matched the rental to.
+    # A plate that is not the one this app matched the rental to, on a rental
+    # already under way or over.
     wrong_plate: list[str] = field(default_factory=list)
+    # A rental not yet started that the host put on another of the fleet's
+    # cars on Turo, and which was moved to it here: "reservation: was -> now".
+    recarred: list[str] = field(default_factory=list)
 
 
 def apply_detail(
@@ -152,13 +157,26 @@ def apply_detail(
         return None
 
     if detail.license_plate and trip.vehicle is not None:
-        known = (trip.vehicle.plate or "").replace(" ", "").upper()
-        if known and known != detail.license_plate.replace(" ", ""):
-            # Reported, not corrected. A rental on the wrong car means the
-            # crossings on it are billed to the wrong guest, and reassigning a
-            # trip between vehicles from inside a sync is not a repair, it is a
-            # second guess.
-            result.wrong_plate.append(f"{detail.reservation_id}: {trip.vehicle.nickname}")
+        theirs = normalize_plate(detail.license_plate)
+        known = normalize_plate(trip.vehicle.plate or "")
+        if known and theirs and known != theirs:
+            # Before pickup the host can put a booking on another car, and Turo
+            # is then simply right: nothing has been driven, so no crossing or
+            # ticket hangs on the old car and there is nothing to bill wrongly.
+            # Left alone, the run sheet readies the wrong car for the guest.
+            starts_at = detail.starts_at or trip.starts_at
+            other = session.scalar(select(Vehicle).where(Vehicle.plate == theirs))
+            if other is not None and starts_at > now:
+                result.recarred.append(
+                    f"{detail.reservation_id}: {trip.vehicle.nickname} -> {other.nickname}"
+                )
+                trip.vehicle = other
+            else:
+                # Reported, not corrected. Once a rental has started, the
+                # crossings on it are billed to its guest, and reassigning it
+                # between vehicles from inside a sync is not a repair, it is a
+                # second guess. So is a plate this fleet does not have.
+                result.wrong_plate.append(f"{detail.reservation_id}: {trip.vehicle.nickname}")
 
     # Bound to locals so one condition does the narrowing as well as the
     # guarding: an end before its start is a payload to ignore, not a trip to

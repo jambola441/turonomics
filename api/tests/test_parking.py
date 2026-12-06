@@ -304,6 +304,61 @@ def test_a_car_on_a_guest_trip_is_suppressed(session, bergen, jimmy):
     assert "Dana W." in task.suppressed_reason
 
 
+def test_a_car_a_guest_collects_before_the_sweep_has_nothing_to_move(session, bergen, jimmy):
+    """Parked on a side swept Tuesday 8am, booked from Monday evening: the car
+    will be gone when the sweeper comes."""
+    north, _ = bergen
+    _rule(session, north, (2, 5), time(8, 0), time(9, 30))
+    at = datetime(2026, 9, 14, 15, 0, tzinfo=UTC)  # Monday
+    ps = open_parking_session(session, vehicle=jimmy, lat=JIMMY_LAT, lon=JIMMY_LON, at=at)
+    confirm_side(session, parking_session=ps, segment_side=north, confirmed_at=at)
+    trip = Trip(
+        vehicle_id=jimmy.id,
+        guest_name="Adam",
+        starts_at=at + timedelta(hours=6),
+        ends_at=at + timedelta(days=7),
+        state=TripState.upcoming,
+        source=TripSource.manual,
+    )
+    session.add(trip)
+    session.flush()
+
+    task = refresh_move_task(session, vehicle=jimmy, now=at)
+    assert task.due_by.astimezone(UTC) == datetime(2026, 9, 15, 12, 0, tzinfo=UTC)
+    assert task.state is TaskState.suppressed
+    assert "Adam picks it up Sep 14" in task.suppressed_reason
+
+    # Cancelled: the car stays put after all, and the move is owed again.
+    trip.state = TripState.cancelled
+    session.flush()
+    task = refresh_move_task(session, vehicle=jimmy, now=at)
+    assert task.state is TaskState.open
+    assert task.suppressed_reason is None
+
+
+def test_a_pickup_after_the_sweep_leaves_the_move_owed(session, bergen, jimmy):
+    north, _ = bergen
+    _rule(session, north, (2, 5), time(8, 0), time(9, 30))
+    at = datetime(2026, 9, 14, 15, 0, tzinfo=UTC)
+    ps = open_parking_session(session, vehicle=jimmy, lat=JIMMY_LAT, lon=JIMMY_LON, at=at)
+    confirm_side(session, parking_session=ps, segment_side=north, confirmed_at=at)
+    session.add(
+        Trip(
+            vehicle_id=jimmy.id,
+            guest_name="Adam",
+            # Tuesday 8:30am EDT, half an hour into the sweep.
+            starts_at=datetime(2026, 9, 15, 12, 30, tzinfo=UTC),
+            ends_at=datetime(2026, 9, 18, 12, 0, tzinfo=UTC),
+            state=TripState.upcoming,
+            source=TripSource.manual,
+        )
+    )
+    session.flush()
+
+    task = refresh_move_task(session, vehicle=jimmy, now=at)
+    assert task.state is TaskState.open
+
+
 def test_the_obligation_returns_when_the_trip_ends(session, bergen, jimmy):
     """Suppression must not be a one-way door, or the car silently loses its
     parking clock the moment a guest ever drove it."""

@@ -62,6 +62,20 @@ def active_trip(session: Session, vehicle_id: uuid.UUID, *, now: datetime) -> Tr
     )
 
 
+def next_pickup(session: Session, vehicle_id: uuid.UUID, *, now: datetime) -> Trip | None:
+    """The next booked rental that has not started yet, if any."""
+    return session.scalar(
+        select(Trip)
+        .where(
+            Trip.vehicle_id == vehicle_id,
+            Trip.starts_at > now,
+            Trip.state.in_((TripState.active, TripState.upcoming)),
+        )
+        .order_by(Trip.starts_at.asc())
+        .limit(1)
+    )
+
+
 def _retire_stale_move_tasks(session: Session, *, vehicle: Vehicle, keep: uuid.UUID | None) -> None:
     """Cancel this vehicle's open move tasks except the one for ``keep``.
 
@@ -178,6 +192,18 @@ def refresh_move_task(
         existing.state = TaskState.suppressed
         guest = trip.guest_name or "a guest"
         existing.suppressed_reason = f"on trip with {guest} until {trip.ends_at:%b %-d}"
+    elif (pickup := next_pickup(session, vehicle.id, now=now)) is not None and (
+        pickup.starts_at <= window.starts_at
+    ):
+        # The same rule, a day early. A guest collects the car before the
+        # sweep, so it will not be on this block when the sweeper comes and
+        # there is nothing for the operator to move: "Move Jerry by Monday
+        # 8:30" on a car that leaves Sunday at ten is a task that is not true.
+        # A booking that is cancelled stops matching, and the task comes back.
+        existing.state = TaskState.suppressed
+        guest = pickup.guest_name or "a guest"
+        when = pickup.starts_at.astimezone(fleet_timezone())
+        existing.suppressed_reason = f"{guest} picks it up {when:%b %-d}, before the sweep"
     elif existing.state is TaskState.suppressed:
         # The trip ended; the obligation comes back rather than staying hidden.
         existing.state = TaskState.open

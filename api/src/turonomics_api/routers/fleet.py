@@ -30,7 +30,7 @@ from turonomics_api.db.models import (
 )
 from turonomics_api.ingest.parking import SEARCH_RADIUS_M, confirm_side, resolve_side
 from turonomics_api.ingest.spots import DEFAULT_RADIUS_M, suggest_spots
-from turonomics_api.ingest.tasks import active_trip, refresh_move_task
+from turonomics_api.ingest.tasks import active_trip, next_pickup, refresh_move_task
 from turonomics_api.routers.tolls import require_token
 from turonomics_api.settings import fleet_timezone, map_tiles
 from turonomics_api.visit_inputs import Refused, parking_advice, visit_plan
@@ -113,6 +113,12 @@ class VehicleState(BaseModel):
     battery_status: str | None = None
     on_trip_with: str | None = None
     trip_ends_at: datetime | None = None
+    # The next booked rental that has not started: who collects the car, and
+    # when. Without it a car leaving tomorrow morning reads as a car sitting
+    # idle, and the day gets planned around a car that will not be there.
+    next_pickup_with: str | None = None
+    next_pickup_at: datetime | None = None
+    next_pickup_ends_at: datetime | None = None
     parking: ParkingState | None = None
     open_task_count: int = 0
     # The open ones themselves, soonest first. The count alone was the whole
@@ -320,6 +326,7 @@ def fleet_state(session: Session) -> FleetResponse:
                                     reported_at=located.occurred_at)
 
         trip = active_trip(session, vehicle.id, now=now)
+        pickup = next_pickup(session, vehicle.id, now=now)
         open_tasks = session.scalar(
             select(func.count()).select_from(Task).where(
                 Task.vehicle_id == vehicle.id, Task.state == TaskState.open
@@ -336,6 +343,9 @@ def fleet_state(session: Session) -> FleetResponse:
             battery_status=latest.battery_status if latest else None,
             on_trip_with=trip.guest_name if trip else None,
             trip_ends_at=trip.ends_at if trip else None,
+            next_pickup_with=pickup.guest_name if pickup else None,
+            next_pickup_at=pickup.starts_at if pickup else None,
+            next_pickup_ends_at=pickup.ends_at if pickup else None,
             parking=_parking_state(session, vehicle),
             open_task_count=int(open_tasks),
             tasks=_open_tasks(session, vehicle.id),

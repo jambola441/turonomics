@@ -1445,11 +1445,13 @@ TOOLS: dict[str, tuple[Tool, dict[str, Any]]] = {
     "fleet": (tool_fleet, {
         "title": "The fleet",
         "description": (
-            "Each car now: where it is, fuel, who has it, where it is parked with the "
+            "Each car now: where it is, fuel, who has it, who collects it next and when "
+            "(next_pickup_with, next_pickup_at), where it is parked with the "
             "street-cleaning options (each a segment_side_id) and the deadline once a side "
             "is confirmed, and its open tasks: each a task_id, with its kind, when it is "
             "due, who it is assigned to (null is the operator) and whether it was typed in "
-            "(by_hand) or worked out by the books."
+            "(by_hand) or worked out by the books. A street-cleaning move is not listed "
+            "for a car a guest collects before the sweep."
         ),
         "inputSchema": _schema({}),
     }),

@@ -40,6 +40,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     SmallInteger,
     String,
     Text,
@@ -961,11 +962,42 @@ class Ticket(Base):
     # car was already back, say). Nobody is asked for it. Never set together
     # with recovered_at.
     hosts_own_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Turo's id for the reimbursement request it was filed in, when it was
+    # filed through Turo. Several tickets on one rental can share one.
+    turo_reimbursement_id: Mapped[str | None] = mapped_column(String(40))
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     vehicle: Mapped[Vehicle | None] = relationship()
     trip: Mapped[Trip | None] = relationship()
+
+
+class TicketEvidence(Base):
+    """A photo that shows a ticket was the guest's: the notice, the camera's
+    frames, the plate.
+
+    Kept in the books rather than on the computer that took it, because the
+    browser that files the claim on Turo is handed the photos by the API, and
+    an agent elsewhere can only reach the API. Uploaded as taken: the guest
+    and Turo see the city's own pictures, not a sheet drawn from them.
+    """
+
+    __tablename__ = "ticket_evidence"
+    __table_args__ = (
+        # The same photo uploaded twice is one photo.
+        UniqueConstraint("ticket_id", "sha256", name="uq_ticket_evidence_photo"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("ticket.id", ondelete="CASCADE"), index=True
+    )
+    filename: Mapped[str] = mapped_column(String(200))
+    content_type: Mapped[str] = mapped_column(String(40))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class ReimbursementInvoice(Base):

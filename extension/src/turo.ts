@@ -560,6 +560,124 @@ export function reimbursementRequestPath(reservationId: string): string {
   return `/api/v3/reimbursement/${reservationId}/request`;
 }
 
+/**
+ * The item type a ticket claim is filed under, or null to refuse to send one.
+ *
+ * `TICKETS`, read off Turo's own `GET /api/reservations/<id>/reimbursement-options`
+ * for reservation 62005648 on 2026-12-12 — the list the reimbursement page
+ * builds its choices from, and where `TOLLS` (which files) was taken from too.
+ * Its ticket option is `{itemType: TICKETS, unit: CURRENCY,
+ * reimbursementCalculationDto: {type: TICKET_REIMBURSEMENT, reimbursementInputUnit:
+ * CURRENCY}}` with no amount breakdowns or line items of its own: an amount and
+ * evidence, as for tolls. Turo asks that the evidence show the date, time,
+ * place and plate, which the city's notice and camera frames do.
+ *
+ * Not yet seen on the wire is a ticket request itself. If Turo wants a field
+ * the toll request does not carry, the request is refused, the filing fails
+ * at the "request" stage with Turo's status named, and nothing is recorded as
+ * filed. Set this to null to stop ticket filings outright.
+ */
+export const TICKET_ITEM_TYPE: string | null = "TICKETS";
+
+export interface TicketRequestBody {
+  items: {
+    amount: number;
+    itemType: string;
+    invoiceItemType: null;
+    mediaEvidenceUuids: string[];
+  }[];
+  message: string;
+  automatedTollTransactionsDto: { transactionUuids: string[] };
+  automatedOnTripEVTransactionsDto: null;
+  evPostTripRechargingBatteryLevelsDto: null;
+}
+
+/**
+ * The request a ticket claim sends: one `TICKETS` item for the tickets' total,
+ * every photo as its evidence. The toll request's shape, item type aside.
+ *
+ * Throws rather than build a body Turo should not get: no item type, no
+ * photos, an amount that is not a positive number of whole cents.
+ */
+export function ticketRequestBody(
+  amountDollars: number,
+  evidenceUuids: string[],
+  message: string,
+  itemType: string | null = TICKET_ITEM_TYPE
+): TicketRequestBody {
+  if (!itemType) {
+    throw new Error("ticket filing is switched off: Turo's item type for tickets is not set");
+  }
+  if (!Number.isFinite(amountDollars) || amountDollars <= 0) {
+    throw new Error(`not an amount to claim: ${amountDollars}`);
+  }
+  if (Math.abs(Math.round(amountDollars * 100) - amountDollars * 100) > 1e-6) {
+    throw new Error(`not a whole number of cents: ${amountDollars}`);
+  }
+  if (!evidenceUuids.length) throw new Error("a ticket claim needs its photos");
+  return {
+    items: [
+      {
+        amount: amountDollars,
+        itemType,
+        invoiceItemType: null,
+        mediaEvidenceUuids: [...evidenceUuids],
+      },
+    ],
+    message,
+    automatedTollTransactionsDto: { transactionUuids: [] },
+    automatedOnTripEVTransactionsDto: null,
+    evPostTripRechargingBatteryLevelsDto: null,
+  };
+}
+
+export interface TicketClaimDraft {
+  ticket_ids: string[];
+  summons_numbers: string[];
+  fileable: boolean;
+  held_because: string | null;
+  turo_trip_id: string | null;
+  guest_name: string | null;
+  amount_cents: number;
+  amount_dollars: number;
+  message: string;
+  photos: { id: string; summons_number: string; filename: string; content_type: string }[];
+}
+
+/** Why the extension will not file this claim now, or null if it will. */
+export function ticketClaimProblem(draft: TicketClaimDraft, itemType: string | null = TICKET_ITEM_TYPE): string | null {
+  if (!itemType) return "ticket filing is switched off in this version of the extension";
+  if (!draft.fileable) return `held back — ${draft.held_because ?? "the books would not file it"}`;
+  if (!draft.turo_trip_id || !/^\d+$/.test(draft.turo_trip_id)) {
+    return "that rental is not on Turo — its guest is asked directly";
+  }
+  if (!draft.photos.length) return "no photos to send";
+  if (!(draft.amount_cents > 0)) return "nothing to claim";
+  return null;
+}
+
+export type TicketFilingOutcome =
+  | { ok: true; reimbursementId: number; uploaded: number }
+  | { ok: false; stage: string; error: string; uploaded: number };
+
+/** What a ticket claim did, in one line. */
+export function describeTicketFiling(draft: TicketClaimDraft | null, outcome: TicketFilingOutcome | { ok: false; error: string }): string {
+  const money = draft ? ` for $${(draft.amount_cents / 100).toFixed(2)}` : "";
+  const which = draft?.summons_numbers.length ? ` (summons ${draft.summons_numbers.join(", ")})` : "";
+  if (outcome.ok) {
+    const who = draft?.guest_name ? ` to ${draft.guest_name}` : "";
+    return `Filed${money}${which}${who} on reservation ${draft?.turo_trip_id}, ${outcome.uploaded} photo(s), reimbursement ${outcome.reimbursementId}`;
+  }
+  const stage = "stage" in outcome ? `${outcome.stage}: ` : "";
+  // Photos uploaded and the request refused is said in those words: the
+  // photos sit on the trip, and nothing was asked of the guest.
+  const partial =
+    "uploaded" in outcome && outcome.uploaded > 0 && !outcome.error.includes("may have filed")
+      ? ` (${outcome.uploaded} photo(s) were uploaded to the trip; no claim was made)`
+      : "";
+  return `Not filed${money}${which} — ${stage}${outcome.error}${partial}`;
+}
+
 /** What a filing did, in one line. */
 export function describeFiling(result: FileInvoiceResult): string {
   const money =

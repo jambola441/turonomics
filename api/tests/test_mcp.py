@@ -170,14 +170,14 @@ def test_what_is_not_offered_is_said_so(api_client, token) -> None:
 
 WRITERS = {"draft_message", "propose_filing", "confirm_parking", "complete_task",
            "reopen_task", "mark_charge_checked", "pull_from_turo", "read_ezpass",
-           "change_turo_setting", "undo_turo_change", "file_toll_invoice",
+           "change_turo_setting", "undo_turo_change", "file_toll_invoice", "file_ticket",
            "add_rental", "remove_rental", "mark_tolls_recovered",
            "mark_ticket_recovered", "mark_ticket_hosts_own",
            "add_task", "assign_task", "remove_task", "add_person", "remove_person",
            "set_alert_channel", "test_imessage", "use_browser"}
 # Marked destructive: a filing asks a guest for money, and a removed rental or
 # task comes back only under a new id.
-DESTRUCTIVE = {"file_toll_invoice", "remove_rental", "remove_task"}
+DESTRUCTIVE = {"file_toll_invoice", "file_ticket", "remove_rental", "remove_task"}
 
 
 @requires_db

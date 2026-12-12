@@ -14,6 +14,9 @@ The kinds:
 * ``turo`` — change one of Turo's listing or account settings, an operation
   the extension knows by name, and report it before and after. Queued only by
   the MCP endpoint (routers/turo_changes), never here.
+* ``ticket`` — claim parking or camera tickets from a Turo guest, with their
+  photos. Queued only by the MCP tool ``file_ticket``, never here; its
+  payload names the tickets.
 
 What keeps this from being a way to bill a guest twice:
 
@@ -64,6 +67,9 @@ DbSession = Annotated[Session, Depends(get_session)]
 KINDS = frozenset({"pull", "file", "tolls"})
 MESSAGE = "message"
 TURO = "turo"
+TICKET = "ticket"
+# The first extension that can file a ticket claim (1.26.0).
+TICKET_MIN_VERSION = (1, 26, 0)
 # The first extension that knows every Turo operation the API can name:
 # 1.22.0 added calendar prices. One older would refuse the newer ones.
 TURO_MIN_VERSION = (1, 22, 0)
@@ -252,7 +258,7 @@ def _abandon_stale(session: Session, now: datetime) -> None:
         command.finished_at = now
         command.result = (
             "the browser never reported back — check Turo before filing this again"
-            if command.kind == "file"
+            if command.kind in ("file", TICKET)
             else "the browser never reported back — check the thread on Turo before "
             "sending this again"
             if command.kind == MESSAGE
@@ -303,6 +309,8 @@ def queue_command(
         )
     if payload.kind == TURO:
         raise HTTPException(status_code=422, detail="a Turo change is made through the MCP tools")
+    if payload.kind == TICKET:
+        raise HTTPException(status_code=422, detail="a ticket claim is filed through file_ticket")
     if payload.kind not in KINDS:
         raise HTTPException(status_code=422, detail=f"no such command: {payload.kind}")
     if payload.kind == "file":
@@ -391,6 +399,8 @@ def claim(
         query = query.where(ExtensionCommand.kind != MESSAGE)
     if not version_at_least(x_extension_version, TURO_MIN_VERSION):
         query = query.where(ExtensionCommand.kind != TURO)
+    if not version_at_least(x_extension_version, TICKET_MIN_VERSION):
+        query = query.where(ExtensionCommand.kind != TICKET)
     command = session.scalar(
         query.order_by(ExtensionCommand.requested_at).limit(1).with_for_update(skip_locked=True)
     )
@@ -403,7 +413,7 @@ def claim(
     if command.kind == MESSAGE:
         draft = _draft_for(session, command)
         out.message = draft.body if draft is not None else None
-    if command.kind == TURO:
+    if command.kind in (TURO, TICKET):
         out.payload = command.payload
     session.commit()
     log.info("command %s claimed: %s", command.id, command.kind)

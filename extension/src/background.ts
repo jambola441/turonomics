@@ -45,6 +45,11 @@ import {
   invoicePath,
   invoicesToRead,
   reimbursementRequestPath,
+  describeTicketFiling,
+  ticketClaimProblem,
+  ticketRequestBody,
+  type TicketClaimDraft,
+  type TicketFilingOutcome,
   summariseCalls,
   EZPASS_SUMMARY,
   type SummaryOptions,
@@ -843,6 +848,148 @@ function fileInvoiceInPage(
   })();
 }
 
+/** Bytes as base64, in chunks: a photo spread as arguments overflows the stack. */
+function toBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 32768) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Claim parking or camera tickets from a Turo guest, with their photos.
+ *
+ * The API decides which tickets, how much and what the guest reads, and is
+ * asked again here rather than trusted from when the command was queued. The
+ * photos are the ones uploaded to the books for each ticket, sent to Turo as
+ * they are. Recorded as filed only once Turo answers with a reimbursement id.
+ */
+async function fileTickets(ticketIds: string[]): Promise<{ ok: boolean; result: string }> {
+  const { apiBase, tollsToken } = await settings();
+  const auth: Record<string, string> = tollsToken ? { Authorization: `Bearer ${tollsToken}` } : {};
+  const response = await fetch(
+    `${apiBase}/api/tickets/claim?ids=${ticketIds.map(encodeURIComponent).join(",")}`,
+    { headers: auth }
+  );
+  if (!response.ok) {
+    return { ok: false, result: `Not filed — the API said ${response.status} to the claim` };
+  }
+  const draft = (await response.json()) as TicketClaimDraft;
+  const problem = ticketClaimProblem(draft);
+  if (problem) return { ok: false, result: describeTicketFiling(draft, { ok: false, error: problem }) };
+
+  const photos: { data: string; type: string; name: string }[] = [];
+  for (const photo of draft.photos) {
+    const got = await fetch(`${apiBase}/api/tickets/evidence/${photo.id}`, { headers: auth });
+    if (!got.ok) {
+      return {
+        ok: false,
+        result: describeTicketFiling(draft, { ok: false, error: `the API said ${got.status} to a photo` }),
+      };
+    }
+    photos.push({ data: toBase64(await got.arrayBuffer()), type: photo.content_type, name: photo.filename });
+  }
+  const reservation = draft.turo_trip_id as string;
+  // Built here, where it can be tested; the page only puts in the uuids.
+  const body = ticketRequestBody(draft.amount_dollars, draft.photos.map((p) => p.id), draft.message);
+
+  const outcome = await withTuroTab(undefined, (tabId) =>
+    inPage(tabId, fileTicketsInPage, [photos, reservation, reimbursementRequestPath(reservation), body], 12, "MAIN")
+  );
+  if (!outcome.ok) return { ok: false, result: describeTicketFiling(draft, outcome) };
+
+  // Turo has said yes. Recorded now, and tried more than once, because a
+  // ticket the books still call unfiled is one somebody files again.
+  let recorded = false;
+  for (let attempt = 0; attempt < 3 && !recorded; attempt++) {
+    try {
+      const filed = await fetch(`${apiBase}/api/tickets/filed`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...auth },
+        body: JSON.stringify({ ticket_ids: draft.ticket_ids, reimbursement_id: String(outcome.reimbursementId) }),
+      });
+      recorded = filed.ok;
+    } catch {
+      recorded = false;
+    }
+    if (!recorded) await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  const line = describeTicketFiling(draft, outcome);
+  return {
+    // Filed on Turo either way, so reported done: the command is what keeps
+    // file_ticket from claiming these tickets again.
+    ok: true,
+    result: recorded ? line : `${line} — BUT the books could not record it: do not file these again`,
+  };
+}
+
+/**
+ * File one ticket claim, from inside the page: every photo to
+ * `/api/reservation/image`, then the request with their uuids. Runs in the
+ * page and can import nothing.
+ *
+ * Returns a discriminated result rather than throwing: a claim that failed
+ * halfway (photos uploaded, request refused) has to say so, because the
+ * caller must not record it as filed.
+ */
+function fileTicketsInPage(
+  photos: { data: string; type: string; name: string }[],
+  reservationId: string,
+  requestPath: string,
+  body: { items: { mediaEvidenceUuids: string[] }[] }
+): Promise<TicketFilingOutcome> {
+  return (async () => {
+    const uuids: string[] = [];
+    for (const photo of photos) {
+      try {
+        const binary = atob(photo.data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const form = new FormData();
+        form.append("file", new Blob([bytes], { type: photo.type }), photo.name);
+        form.append("reservationId", reservationId);
+        const response = await fetch("/api/reservation/image", { method: "POST", credentials: "include", body: form });
+        if (!response.ok) {
+          return { ok: false as const, stage: "upload", error: `Turo said ${response.status} to /api/reservation/image`, uploaded: uuids.length };
+        }
+        const answer = (await response.json()) as { uuid?: string };
+        if (!answer.uuid) return { ok: false as const, stage: "upload", error: "no uuid came back", uploaded: uuids.length };
+        uuids.push(answer.uuid);
+      } catch (error) {
+        return { ok: false as const, stage: "upload", error: error instanceof Error ? error.message : String(error), uploaded: uuids.length };
+      }
+    }
+    if (uuids.length !== photos.length || body.items.length !== 1) {
+      return { ok: false as const, stage: "request", error: "the photos and the request do not line up", uploaded: uuids.length };
+    }
+    body.items[0].mediaEvidenceUuids = uuids;
+    try {
+      const response = await fetch(requestPath, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) {
+        return { ok: false as const, stage: "request", error: `Turo said ${response.status} to ${requestPath}`, uploaded: uuids.length };
+      }
+      const answer = (await response.json()) as { reimbursementId?: number };
+      if (typeof answer.reimbursementId !== "number") {
+        // As for tolls: Turo may or may not have taken it. Not recorded, and
+        // said, so nobody files it blind a second time.
+        return { ok: false as const, stage: "request", error: "no reimbursementId came back — it may have filed; check the trip on Turo before filing again", uploaded: uuids.length };
+      }
+      return { ok: true as const, reimbursementId: answer.reimbursementId, uploaded: uuids.length };
+    } catch (error) {
+      // Sent, and the answer lost: Turo may have taken it.
+      const why = error instanceof Error ? error.message : String(error);
+      return { ok: false as const, stage: "request", error: `${why} — it may have filed; check the trip on Turo before filing again`, uploaded: uuids.length };
+    }
+  })();
+}
+
 /** Fetch one of Turo's own JSON endpoints, from inside the page. */
 function fetchJsonInPage(path: string): Promise<unknown | null> {
   return fetch(path, { credentials: "include", headers: { Accept: "application/json" } })
@@ -1320,6 +1467,13 @@ async function runCommand(command: SiteCommand): Promise<{ ok: boolean; result: 
         return (injected?.result as MessageSendOutcome | undefined) ?? { status: 0 };
       });
       return describeMessageSend(outcome);
+    }
+    if (command.kind === "ticket") {
+      const ids = command.payload?.ticket_ids;
+      if (!Array.isArray(ids) || !ids.length || !ids.every((id) => typeof id === "string")) {
+        return { ok: false, result: "a ticket claim with no tickets named" };
+      }
+      return await fileTickets(ids as string[]);
     }
     if (command.kind === "file" && command.trip_id) {
       const tripId = command.trip_id;

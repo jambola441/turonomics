@@ -161,6 +161,45 @@ three caps — `alreadyRequested`, `maximumReimbursementPerTrip` and
 `maximumReimbursementRequestAmount` — are worth reading before filing rather
 than after being refused.
 
+**Tickets**, read off this endpoint for reservation 62005648 on 2026-12-12
+(the live account, unmasked):
+
+```
+options[1]: {
+  itemType: TICKETS, name: "Tickets", unit: CURRENCY
+  reimbursementCalculationDto: {
+    type: TICKET_REIMBURSEMENT, invoiceItemType: TICKET_REIMBURSEMENT
+    reimbursementInputUnit: CURRENCY, reimbursementUnitCost: {amount: 1}
+    maxReimbursementAmount: {amount: 10000}, suggestedAmount: null
+  }
+  reimbursementOptionAmountDtos: [], reimbursementLineItems: []
+}
+```
+
+An amount and evidence, like tolls: no citation number or date field of its
+own. Turo's description asks that the evidence show the date, time, location
+and plate or VIN. `file_ticket` sends the toll request's shape with
+`itemType: TICKETS` (`TICKET_ITEM_TYPE` in `extension/src/turo.ts`); a ticket
+request itself had not been seen on the wire when that was written, so if Turo
+wants more, the first filing fails at the request stage with Turo's status in
+the message and nothing is recorded as filed. The form's own bundle
+(`load.*.js` on resources.turo.com, the one chunk that mentions
+`mediaEvidenceUuids`) was found but not read.
+
+### Ticket evidence
+
+The photos for a ticket claim are the city's own (notice, camera frames, plate
+close-up), uploaded per ticket to the books first and sent to Turo as they are:
+
+```
+curl -H "Authorization: Bearer $TOLLS_TOKEN" \
+  -F files=@<summons>-notice.jpg -F files=@<summons>-exhibitA.jpg ... \
+  https://<api>/api/tickets/<ticket_id>/evidence
+```
+
+`tickets` lists each ticket's id and how many photos it has. The extension
+reads them back from `GET /api/tickets/evidence/<id>` when it files.
+
 ### `POST /api/v3/reimbursement/<reservationId>/request`
 
 ```

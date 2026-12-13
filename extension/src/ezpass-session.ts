@@ -8,7 +8,11 @@
  * decide nothing.
  *
  * What this never does: read, store, log or send the password. The page
- * functions report whether a field has something in it, never what. A CAPTCHA,
+ * functions report whether a field has something in it, never what. When
+ * Chrome has filled the password but holds it back from the page until a
+ * person clicks, the extension clicks the password field once through
+ * chrome.debugger, as a person would; Chrome then hands the page its own saved
+ * password, and the extension still never sees it. A CAPTCHA,
  * a bot challenge or a one-time code ends the attempt at once and is left to
  * the owner.
  */
@@ -188,6 +192,7 @@ export type Obstacle =
   | "not-a-login-form"
   | "not-autofilled"
   | "autofill-held-back"
+  | "click-refused"
   | "no-submit-button"
   | "rejected"
   | "no-session-after-submit"
@@ -202,6 +207,7 @@ export const OBSTACLES: Record<Obstacle, string> = {
   "not-a-login-form": "the page with a password field did not look like a login form",
   "not-autofilled": "Chrome did not fill in a saved password",
   "autofill-held-back": "Chrome filled the form but holds the password back until someone clicks the page",
+  "click-refused": "Chrome would not let the extension click the page to release the saved password",
   "no-submit-button": "the login form had no button to press",
   rejected: "the site refused the saved password",
   "no-session-after-submit": "the form was submitted but no session followed",
@@ -318,19 +324,20 @@ function obstacleOnPage(page: LoginSnapshot): Obstacle | null {
 
 export type LoginDecision =
   | { action: "submit" }
+  | { action: "release" }
   | { action: "follow"; url: string }
   | { action: "stop"; obstacle: Obstacle };
 
 /**
  * What to do with the page in front of us: press the button, go to the page's
- * own login link, or stop.
+ * own login link, click once to release a held-back password, or stop.
  *
  * Stopping is the default. The button is pressed only when the page is the
  * site's, shows no CAPTCHA, challenge or code step, has exactly one password
  * field with a username beside it, and Chrome has put something in both.
  * A challenge or a code step is checked first, so it wins over everything.
  */
-export function decideLogin(page: LoginSnapshot, mayFollow = false): LoginDecision {
+export function decideLogin(page: LoginSnapshot, mayFollow = false, mayRelease = false): LoginDecision {
   const obstacle = obstacleOnPage(page);
   if (obstacle) return { action: "stop", obstacle };
   if (page.passwords === 0) {
@@ -339,7 +346,10 @@ export function decideLogin(page: LoginSnapshot, mayFollow = false): LoginDecisi
   }
   // Two password fields is a registration or a change-password form.
   if (page.passwords > 1 || !page.usernameFound) return { action: "stop", obstacle: "not-a-login-form" };
-  if (page.heldBack) return { action: "stop", obstacle: "autofill-held-back" };
+  // Chrome shows the saved password but gives it to the page only after a
+  // person's click. One click is allowed, on the field itself; if it is still
+  // held back after that, a person has to do it.
+  if (page.heldBack) return mayRelease ? { action: "release" } : { action: "stop", obstacle: "autofill-held-back" };
   if (!page.usernameFilled || !page.passwordFilled) return { action: "stop", obstacle: "not-autofilled" };
   if (!page.submit) return { action: "stop", obstacle: "no-submit-button" };
   return { action: "submit" };
@@ -492,4 +502,26 @@ export function ezpassLoginInPage(act: boolean): LoginSnapshot {
     }
   }
   return snapshot;
+}
+
+/**
+ * Bring the one visible password field into view and say where its middle is,
+ * in the page's CSS pixels, for a click from chrome.debugger. Null when there
+ * is not exactly one, or it has no size.
+ *
+ * It reads the field's place on the page and nothing in it.
+ */
+export function passwordPointInPage(): { x: number; y: number } | null {
+  const fields = Array.from(document.querySelectorAll("input[type=password]")).filter((element) => {
+    const input = element as HTMLInputElement;
+    if (input.disabled || element.closest("[hidden]")) return false;
+    const style = getComputedStyle(element);
+    return style.display !== "none" && style.visibility !== "hidden";
+  }) as HTMLInputElement[];
+  if (fields.length !== 1) return null;
+  const field = fields[0];
+  field.scrollIntoView({ block: "center", inline: "center" });
+  const rect = field.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
 }

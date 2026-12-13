@@ -65,6 +65,7 @@ import {
   AUTOFILL_WAIT_MS,
   decideLogin,
   ezpassLoginInPage,
+  passwordPointInPage,
   ezpassSessionInPage,
   KEEPALIVE_ALARM,
   KEEPALIVE_FIRST_MINUTES,
@@ -2018,10 +2019,10 @@ async function ezpassLoggedOut(source: "keepalive" | "read"): Promise<boolean> {
 }
 
 /** Look at the page until it can be acted on, a hard stop shows, or the wait runs out. */
-async function settledLoginPage(tabId: number, mayFollow: boolean): Promise<LoginSnapshot> {
+async function settledLoginPage(tabId: number, mayFollow: boolean, mayRelease = false): Promise<LoginSnapshot> {
   let page = await inPage(tabId, ezpassLoginInPage, [false]);
   for (let waited = 0; waited < AUTOFILL_WAIT_MS; waited += AUTOFILL_POLL_MS) {
-    const decision = decideLogin(page, mayFollow);
+    const decision = decideLogin(page, mayFollow, mayRelease);
     // Only a form still waiting for Chrome to fill it is worth another look.
     if (decision.action !== "stop" || !["not-autofilled", "no-login-form"].includes(decision.obstacle)) break;
     await sleep(AUTOFILL_POLL_MS);
@@ -2041,13 +2042,23 @@ async function settledLoginPage(tabId: number, mayFollow: boolean): Promise<Logi
 async function attemptRelogin(): Promise<Obstacle | null> {
   const tabId = await openTab(tabOpener, EZPASS_HOME, true);
   await waitForLoad(tabId, "E-ZPass");
-  let page = await settledLoginPage(tabId, true);
-  let decision = decideLogin(page, true);
+  let page = await settledLoginPage(tabId, true, true);
+  let decision = decideLogin(page, true, true);
   if (decision.action === "follow") {
     // The site's own "Log in" link, once, and only to a page on the site.
     const loaded = waitForLoad(tabId, "E-ZPass");
     await chrome.tabs.update(tabId, { url: decision.url });
     await loaded;
+    page = await settledLoginPage(tabId, false, true);
+    decision = decideLogin(page, false, true);
+  }
+  if (decision.action === "release") {
+    // One click on the password field, the way a person would, so Chrome
+    // hands the page the password it filled. Never a second one.
+    const point = await inPage(tabId, passwordPointInPage, [], 2);
+    if (!point) return "autofill-held-back";
+    if (!(await trustedClick(tabId, point.x, point.y))) return "click-refused";
+    await sleep(AUTOFILL_POLL_MS);
     page = await settledLoginPage(tabId, false);
     decision = decideLogin(page, false);
   }
@@ -2069,4 +2080,34 @@ async function attemptRelogin(): Promise<Obstacle | null> {
     if (obstacle) return obstacle;
   }
   return "no-session-after-submit";
+}
+
+/**
+ * One left click at (x, y) in the tab, sent through chrome.debugger so that
+ * Chrome counts it as a person's. That is what releases a password Chrome has
+ * filled but holds back from the page. Attached only for the click: Chrome
+ * shows its "started debugging this browser" bar for those moments. False
+ * when Chrome would not attach (DevTools open on the tab, say) or the click
+ * failed.
+ */
+async function trustedClick(tabId: number, x: number, y: number): Promise<boolean> {
+  const target: chrome.debugger.Debuggee = { tabId };
+  try {
+    await chrome.debugger.attach(target, "1.3");
+  } catch (error) {
+    LOG("could not attach to click the page:", error instanceof Error ? error.message : String(error));
+    return false;
+  }
+  try {
+    const mouse = { x, y, button: "left", clickCount: 1 };
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mousePressed", ...mouse });
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mouseReleased", ...mouse });
+    return true;
+  } catch (error) {
+    LOG("the click did not go through:", error instanceof Error ? error.message : String(error));
+    return false;
+  } finally {
+    await chrome.debugger.detach(target).catch(() => undefined);
+  }
 }

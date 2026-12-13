@@ -27,6 +27,7 @@ import {
   nextSession,
   NO_SESSION,
   OBSTACLES,
+  passwordPointInPage,
   readHistory,
   readSession,
   reloginGate,
@@ -228,6 +229,92 @@ test("a password Chrome shows but holds back is said in those words, not submitt
   });
   assert.equal(snapshot.heldBack, true);
   assert.deepEqual(decideLogin(snapshot), { action: "stop", obstacle: "autofill-held-back" });
+});
+
+/** A form whose password Chrome paints but holds back from the page. */
+function heldBack(document: Document): void {
+  (document.getElementById("username") as HTMLInputElement).value = FILLED_USER;
+  const password = document.getElementById("password") as HTMLInputElement;
+  password.matches = (selector: string) => selector === ":-webkit-autofill";
+}
+
+test("a held-back password may be released with one click, when the attempt allows it", () => {
+  const { snapshot } = onPage("login.html", { prepare: heldBack });
+  assert.deepEqual(decideLogin(snapshot, false, true), { action: "release" });
+  assert.deepEqual(decideLogin(snapshot, true, true), { action: "release" });
+  // After the one click is spent, the same page is a stop for a person.
+  assert.deepEqual(decideLogin(snapshot, false, false), { action: "stop", obstacle: "autofill-held-back" });
+});
+
+test("a CAPTCHA, a code step or a registration form is never clicked to release a password", () => {
+  const captcha = onPage("login-captcha.html", { prepare: heldBack }).snapshot;
+  assert.deepEqual(decideLogin(captcha, false, true), { action: "stop", obstacle: "captcha" });
+  const code = onPage("login.html", {
+    prepare: (document) => {
+      heldBack(document);
+      const field = document.createElement("input");
+      field.setAttribute("autocomplete", "one-time-code");
+      document.querySelector("form")?.append(field);
+    },
+  }).snapshot;
+  assert.deepEqual(decideLogin(code, false, true), { action: "stop", obstacle: "two-factor" });
+  const elsewhere = onPage("login.html", { prepare: heldBack, url: "https://example.com/login" }).snapshot;
+  assert.deepEqual(decideLogin(elsewhere, false, true), { action: "stop", obstacle: "wrong-site" });
+});
+
+test("a filled password needs no click", () => {
+  const { snapshot } = onPage("login.html", { prepare: autofill });
+  assert.deepEqual(decideLogin(snapshot, false, true), { action: "submit" });
+});
+
+/** Run passwordPointInPage against a fixture, as the page would. */
+function pointOn(file: string, prepare?: (document: Document) => void): { x: number; y: number } | null {
+  const html = readFileSync(new URL(`../fixtures/ezpass-login/${file}`, import.meta.url), "utf8");
+  const dom = new JSDOM(html, { url: "https://www.e-zpassny.com/login" });
+  const document = dom.window.document;
+  // jsdom lays nothing out: give fields a place and let scrolling be a no-op.
+  for (const input of Array.from(document.querySelectorAll("input"))) {
+    input.scrollIntoView = () => undefined;
+    input.getBoundingClientRect = () => ({ left: 100, top: 200, width: 240, height: 40 }) as DOMRect;
+  }
+  prepare?.(document);
+  const scope = globalThis as Record<string, unknown>;
+  const saved = [scope.document, scope.getComputedStyle];
+  scope.document = document;
+  scope.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+  try {
+    return passwordPointInPage();
+  } finally {
+    [scope.document, scope.getComputedStyle] = saved;
+  }
+}
+
+test("the click lands in the middle of the one password field", () => {
+  assert.deepEqual(pointOn("login.html"), { x: 220, y: 220 });
+});
+
+test("no point when there is not exactly one visible password field, or it has no size", () => {
+  assert.equal(
+    pointOn("login.html", (document) => {
+      const second = document.createElement("input");
+      second.type = "password";
+      document.querySelector("form")?.append(second);
+    }),
+    null
+  );
+  assert.equal(
+    pointOn("login.html", (document) => {
+      (document.getElementById("password") as HTMLInputElement).style.display = "none";
+    }),
+    null
+  );
+  assert.equal(
+    pointOn("login.html", (document) => {
+      (document.getElementById("password") as HTMLInputElement).getBoundingClientRect = () =>
+        ({ left: 0, top: 0, width: 0, height: 0 }) as DOMRect;
+    }),
+    null
+  );
 });
 
 test("a CAPTCHA stops it even with the form filled", () => {

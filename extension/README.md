@@ -98,11 +98,15 @@ Three things, all of them about the session and none of them about the tolls:
 
   **This has never been run against the real site.** Nobody building it has an
   account, and the login page's markup is a guess (see
-  `fixtures/ezpass-login/`). Chrome is also known to show a saved password in
-  the field while giving the page an empty value until a person clicks; if it
-  does that here, the attempt stops and says "Chrome filled the form but holds
-  the password back until someone clicks the page", and logging in is one click
-  in the tab it left open. Watch the first one.
+  `fixtures/ezpass-login/`). Chrome shows a saved password in the field while
+  giving the page an empty value until a person clicks, and it does that on
+  E-ZPass. Since 1.27.0 the extension then clicks the password field once
+  through `chrome.debugger`, which Chrome counts as a person's click; Chrome
+  hands the page its saved password and the extension still never sees it.
+  Chrome shows its "Turonomics started debugging this browser" bar for those
+  moments, then it detaches. If the password is still held back after that one
+  click, or Chrome will not attach (DevTools open on the tab), the attempt stops
+  and logging in is one click in the tab it left open.
 
 Chrome running with every window closed (a Mac left alone) used to fail a read
 with "No current window". The hidden tab now gets a window of its own when
@@ -231,6 +235,7 @@ reload.
 | 1.24.0 | build + reload, and an API that has `toll.posted_at` | a read sends each crossing's posting date (when E-ZPass posted it, not when it happened) as a "Posted Date" column, taken from the first of `POSTED_KEYS` the row carries, and reports the rows' key names (names only, never values) in the run's log and the command's result, so the first real read shows which key holds it. The API's `toll_posting_lag` tool measures the lag from it. Older APIs ignore the extra column |
 | 1.25.0 | build + reload, and an API that has `extension_browser` | each copy makes up an id the first time it runs (kept in extension storage) and sends it, with a name like "Chrome 142 on mac", on every claim and E-ZPass session report. Settings in the popup says whether this browser runs the site's commands or stands by, and **Run the site's commands in this browser** makes it the only one that does; the `use_browser` MCP tool does the same from Claude. A copy older than this sends no id and stands by whenever one is chosen. Older APIs ignore the headers |
 | 1.26.0 | build + reload, and an API that has `ticket_evidence` | files a parking or camera ticket claim queued by the MCP tool `file_ticket`: reads the claim and the ticket's photos from the API, uploads each photo to the trip, and files one `TICKETS` reimbursement request for the tickets' total. Recorded as filed only once Turo answers with a reimbursement id. The API hands ticket claims only to 1.26.0 and later |
+| 1.27.0 | build + reload; it adds the **"debugger"** permission, so check the card is still on after the reload | when Chrome holds a filled-in E-ZPass password back from the page, the automatic login clicks the password field once through `chrome.debugger` so Chrome releases it, then presses Log In as before. Chrome shows its debugging bar for those few seconds. A new obstacle, `click-refused`, says when Chrome would not let it click; older APIs show it as a reason they do not know |
 | 1.25.1 | build + reload | the E-ZPass keep-alive runs every five minutes instead of every three hours: twice a session logged in by hand was gone by the first three-hourly touch. A week of checks is kept in extension storage instead of about a month's worth of three-hourly ones |
 | 1.23.0 | build + reload, and an API that has `/api/ezpass/session` | keeps the E-ZPass session alive with a touch every three hours and records each one; reports logged in/out to the API, which pushes once per logout; an off-by-default setting to log back in with the password Chrome has saved, stopping at any CAPTCHA, challenge or code; a queued read no longer fails with "No current window" when Chrome has no window open. A challenge page answering in place of the session route is no longer called "logged out" |
 | 1.22.2 | build + reload | the evidence sheet on a toll filing has a map under the tracker near each plaza (water, roads and their names, from the same tiles as the fleet page), and the sheet, now up to about a megabyte, is encoded in pieces so it rasterises. Older versions get the sheet without the map |

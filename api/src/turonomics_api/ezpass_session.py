@@ -43,6 +43,9 @@ OBSTACLES = {
     "autofill-held-back": (
         "Chrome filled the form but holds the password back until someone clicks the page"
     ),
+    "click-refused": (
+        "Chrome would not let the extension click the page to release the saved password"
+    ),
     "no-submit-button": "the login form had no button to press",
     "rejected": "the site refused the saved password",
     "no-session-after-submit": "the form was submitted but no session followed",

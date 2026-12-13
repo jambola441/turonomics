@@ -34,6 +34,7 @@ from turonomics_api.ingest.turo_invoice import (
     hub_to_read,
     parse_hub,
     parse_turo_invoice,
+    settle_from_hub,
     wanted_invoices,
 )
 
@@ -970,3 +971,100 @@ def test_a_toll_line_not_yet_paid_marks_its_crossings_asked(
     row = api_client.get("/api/invoices/ledger").json()["rows"][0]
     assert row["state"] == "awaiting payment"
     assert (row["unfiled_cents"], row["filed_cents"], row["recovered_cents"]) == (0, 4069, 2713)
+
+
+# ---------------------------------------------------------------------------
+# A claim the hub calls paid
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_a_filed_claim_the_hub_calls_paid_is_charged(session, rental) -> None:
+    """Alejandro's $100 of tickets: "Paid on Dec 13" on Turo, still filed here,
+    because no "charged" email came and the invoice page never says paid."""
+    claim = _emailed(session, rental, total=10000, state="filed", invoice_id="120047826",
+                     lines=[("Tickets", 10000)])
+    listed = parse_hub(_hub(120047826, status="PAID"))
+    assert listed is not None
+    result = settle_from_hub(session, RES, listed, now=NOW)
+    assert result.charged_by_status == 1
+    assert claim.state == "charged" and claim.charged_at == NOW
+    # Once only.
+    assert settle_from_hub(session, RES, listed, now=NOW).charged_by_status == 0
+    assert hub_to_read(session, RES, listed, now=NOW) == []
+
+
+@requires_db
+def test_a_claim_the_hub_does_not_call_paid_stays_filed_and_is_read_again(
+    session, rental
+) -> None:
+    claim = _emailed(session, rental, total=10000, state="filed", invoice_id="9",
+                     lines=[("Tickets", 10000)])
+    listed = parse_hub(_hub(9, status="PENDING"))
+    assert listed is not None
+    assert settle_from_hub(session, RES, listed, now=NOW).charged_by_status == 0
+    assert claim.state == "filed"
+    assert hub_to_read(session, RES, listed, now=NOW) == [(RES, "9")]
+
+
+@requires_db
+def test_a_claim_filed_long_ago_is_left_to_the_owner(session, rental) -> None:
+    _emailed(session, rental, total=10000, state="filed", invoice_id="9",
+             lines=[("Tickets", 10000)], seen=NOW - td(days=31))
+    listed = parse_hub(_hub(9, status="PENDING"))
+    assert listed is not None
+    assert hub_to_read(session, RES, listed, now=NOW) == []
+
+
+@requires_db
+def test_a_paid_toll_claim_ticks_off_its_crossings(session, car, rental) -> None:
+    toll = _crossing(session, car, rental, cents=900, imported_at=NOW - td(days=10))
+    claim = _emailed(session, rental, total=900, state="filed", invoice_id="5",
+                     lines=[("Tolls", 900)])
+    claim.toll_cents = 900
+    listed = parse_hub(_hub(5))
+    assert listed is not None
+    result = settle_from_hub(session, RES, listed, now=NOW)
+    assert result.tolls_recovered == 1
+    assert toll.recovered_at is not None
+
+
+@requires_db
+def test_a_paid_ticket_claim_never_pays_off_a_toll(session, car, rental) -> None:
+    toll = _crossing(session, car, rental, cents=900, imported_at=NOW - td(days=10))
+    _emailed(session, rental, total=10000, state="filed", invoice_id="5",
+             lines=[("Tickets", 10000)])
+    listed = parse_hub(_hub(5))
+    assert listed is not None
+    assert settle_from_hub(session, RES, listed, now=NOW).tolls_recovered == 0
+    assert toll.recovered_at is None
+
+
+@requires_db
+def test_the_pull_marks_a_paid_claim_charged_and_does_not_read_it(
+    api_client, monkeypatch, session, rental
+) -> None:
+    monkeypatch.delenv("TOLLS_TOKEN", raising=False)
+    _emailed(session, rental, total=10000, state="filed", invoice_id="120047826",
+             lines=[("Tickets", 10000)])
+    session.commit()
+    answer = api_client.post(
+        "/api/turo/hubs",
+        json={"hubs": [{"reservation_id": RES, "body": _hub(120047826)}]},
+    ).json()
+    assert answer["paid"] == 1
+    assert answer["to_read"] == []
+    session.expire_all()
+    row = session.query(ReimbursementInvoice).filter_by(turo_invoice_id="120047826").one()
+    assert row.state == "charged"
+
+
+
+@requires_db
+def test_a_filed_claim_the_hub_calls_paid_is_not_read_for_its_status(session, rental) -> None:
+    """The hub has already said what reading its page would: no extra request."""
+    _emailed(session, rental, total=10000, state="filed", invoice_id="9",
+             lines=[("Tickets", 10000)])
+    listed = parse_hub(_hub(9, status="PAID"))
+    assert listed is not None
+    assert hub_to_read(session, RES, listed, now=NOW) == []

@@ -41,6 +41,7 @@ from turonomics_api.ingest.turo_invoice import (
     hub_to_read,
     parse_hub,
     parse_turo_invoice,
+    settle_from_hub,
     wanted_invoices,
 )
 from turonomics_api.ingest.turo_receipt import ReceiptResult, apply_receipt, wanted_receipts
@@ -306,6 +307,8 @@ class HubsResponse(BaseModel):
     # Every invoice the hubs listed, and the ones worth fetching, as
     # [reservation, invoice] pairs.
     listed: int
+    # Invoices marked charged because the hub said they were paid.
+    paid: int = 0
     to_read: list[list[str]]
 
 
@@ -321,7 +324,8 @@ def post_hubs(
     only ever called by the pull, and it is sent Turo's bodies.
     """
     require_token(authorization)
-    seen = unparsed = listed = 0
+    seen = unparsed = listed = paid = 0
+    now = datetime.now(UTC)
     to_read: list[list[str]] = []
     for item in payload.hubs:
         invoices = parse_hub(item.body)
@@ -330,18 +334,26 @@ def post_hubs(
             continue
         seen += 1
         listed += len(invoices)
+        # Paid first, so an invoice the hub calls paid is not also re-read.
+        paid += settle_from_hub(session, item.reservation_id, invoices, now=now).charged_by_status
         to_read.extend(
             [reservation, invoice]
-            for reservation, invoice in hub_to_read(session, item.reservation_id, invoices)
+            for reservation, invoice in hub_to_read(
+                session, item.reservation_id, invoices, now=now
+            )
         )
+    session.commit()
     log.info(
-        "turo hubs: %d read, %d unparsed, %d invoice(s) listed, %d to read",
+        "turo hubs: %d read, %d unparsed, %d invoice(s) listed, %d paid, %d to read",
         seen,
         unparsed,
         listed,
+        paid,
         len(to_read),
     )
-    return HubsResponse(seen=seen, unparsed=unparsed, listed=listed, to_read=to_read)
+    return HubsResponse(
+        seen=seen, unparsed=unparsed, listed=listed, paid=paid, to_read=to_read
+    )
 
 
 class ReservationsIn(BaseModel):

@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
@@ -43,6 +43,7 @@ from turonomics_api.ingest.reimbursements import (
     _RANK,
     ReimbursementResult,
     _recover,
+    mark_charged,
     settle_by_turo_status,
 )
 
@@ -439,10 +440,10 @@ def parse_hub(body: Mapping[str, Any]) -> list[HubInvoice] | None:
     """The invoices `/api/reservations/<id>/invoice-hub` lists, or None.
 
     Observed on 59077848 as ``sections: [{type: RESOLVED, invoices: [{invoiceId,
-    amount, status: PAID, title, type: INCIDENTAL, ...}]}]``. Only the ids are
-    relied on: the breakdown comes from each invoice's own page, and the hub's
-    amounts are integers where the invoice page's are dollars, which is a unit
-    nobody has confirmed.
+    amount, status: PAID, title, type: INCIDENTAL, ...}]}]``. The ids and the
+    status are relied on (``HUB_PAID``, see `settle_from_hub`): the breakdown
+    comes from each invoice's own page, and the hub's amounts are integers
+    where the invoice page's are dollars, which is a unit nobody has confirmed.
     """
     sections = body.get("sections")
     if not isinstance(sections, list):
@@ -479,15 +480,69 @@ def _unanswered(row: ReimbursementInvoice) -> bool:
     return not labels or any(isinstance(label, str) and names_tolls(label) for label in labels)
 
 
+# The hub's status for an invoice the guest has paid. Its invoice page says
+# ACCEPTED or PENDING over the same weeks, and neither is in
+# `OWNER_PAID_STATUSES`, so before this a claim was only ever marked paid by
+# Turo's "charged" email: Alejandro's $100 of tickets showed "Paid on Dec 13"
+# on Turo and stayed filed here.
+HUB_PAID = "PAID"
+
+# How long a filed claim the hub does not yet call paid has its own page read
+# again on each pull. Turo's guests have days, not weeks, to answer; past this
+# a claim still open is the owner's to look at, not the pull's to keep asking.
+FILED_REREAD = timedelta(days=30)
+
+
+def settle_from_hub(
+    session: Session, reservation_id: str, listed: list[HubInvoice], *, now: datetime
+) -> TuroInvoiceResult:
+    """Mark charged every invoice the hub lists as paid, and tick off what it covered.
+
+    Forwards only, like `settle_by_turo_status`: a hub that later says
+    something else undoes nothing. Crossings are ticked off on `_recover`'s own
+    test, so a paid ticket claim never pays off a toll.
+    """
+    result = TuroInvoiceResult()
+    paid = {invoice.invoice_id for invoice in listed if invoice.status == HUB_PAID}
+    if not paid:
+        return result
+    rows = session.scalars(
+        select(ReimbursementInvoice).where(
+            ReimbursementInvoice.reservation_id == reservation_id,
+            ReimbursementInvoice.turo_invoice_id.in_(paid),
+        )
+    )
+    for row in rows:
+        if not mark_charged(row, now=now):
+            continue
+        result.charged_by_status += 1
+        log.info(
+            "reimbursement %s on reservation %s is charged: the invoice hub says %s",
+            row.turo_invoice_id, reservation_id, HUB_PAID,
+        )
+        if row.toll_cents is not None:
+            recovered = ReimbursementResult()
+            _recover(session, row, recovered)
+            result.tolls_recovered += recovered.tolls_recovered
+    session.flush()
+    return result
+
+
 def hub_to_read(
-    session: Session, reservation_id: str, listed: list[HubInvoice]
+    session: Session,
+    reservation_id: str,
+    listed: list[HubInvoice],
+    *,
+    now: datetime | None = None,
 ) -> list[tuple[str, str]]:
     """Which of a hub's invoices are worth fetching.
 
     One this app has no row for, under Turo's invoice id — which includes one
-    the mail only ever showed as a total, since that row has no id — and one
-    whose row still cannot say what share was tolls. An invoice already
-    answered is not fetched again on every pull.
+    the mail only ever showed as a total, since that row has no id — one
+    whose row still cannot say what share was tolls, and one still filed that
+    the hub does not yet call paid, for `FILED_REREAD` after it was first seen,
+    so its page's status stays current. An invoice already answered and
+    settled is not fetched again on every pull.
     """
     known = {
         row.turo_invoice_id: row
@@ -519,9 +574,17 @@ def hub_to_read(
             )
         )
     )
+    def waiting(row: ReimbursementInvoice, invoice: HubInvoice) -> bool:
+        return (
+            now is not None
+            and row.state == INVOICE_FILED
+            and invoice.status != HUB_PAID
+            and now - row.first_seen_at < FILED_REREAD
+        )
+
     out: list[tuple[str, str]] = []
     for invoice in listed:
         row = known.get(invoice.invoice_id)
-        if unmatched or row is None or _unanswered(row):
+        if unmatched or row is None or _unanswered(row) or waiting(row, invoice):
             out.append((reservation_id, invoice.invoice_id))
     return out

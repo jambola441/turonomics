@@ -27,6 +27,18 @@ def test_the_statements_agency_settles_an_ambiguous_code(agency: str, where: str
     assert found is not None and where in found.name
 
 
+def test_17s_is_the_turnpikes_interchange_17_left_southbound() -> None:
+    """The statement's code for the Secaucus / Lincoln Tunnel exit. Only the
+    Turnpike has one, so it is placed with or without the agency, where 17 is."""
+    plain = locate("17", "NJTP")
+    assert plain is not None
+    for found in (locate("17S", "NJTP"), locate("17s")):
+        assert found is not None and found.agency == "NJTP"
+        assert "Lincoln Tunnel" in found.name
+        assert (found.lat, found.lon) == (plain.lat, plain.lon)
+    assert locate("17S", "NYSTA") is None
+
+
 def test_the_agency_is_matched_however_the_statement_spells_it() -> None:
     found = locate("rkb", "MTAB&T")
     assert found is not None and found.agency == "MTA"

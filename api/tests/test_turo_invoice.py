@@ -41,7 +41,10 @@ from turonomics_api.ingest.turo_invoice import (
 
 from .conftest import requires_db
 
-NOW = datetime(2026, 10, 6, 12, 0, tzinfo=UTC)
+# The endpoints read the real clock (the ledger's days_left, the pull's
+# last_seen_at), so every date here is relative to it: a fixed date ages the
+# rental out of Turo's 90-day window and the ledger reads "expired".
+NOW = datetime.now(UTC).replace(microsecond=0)
 ENDS = NOW - td(days=20)
 RES = "59077848"
 

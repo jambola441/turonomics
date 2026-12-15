@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from turonomics_api.db.base import get_session
-from turonomics_api.ingest.reimbursements import relink_invoices
+from turonomics_api.ingest.reimbursements import recover_tickets, relink_invoices
 from turonomics_api.ingest.tickets import rematch_tickets
 from turonomics_api.ingest.tolls import rematch_unattributed
 from turonomics_api.ingest.turo_detail import (
@@ -263,6 +263,10 @@ def post_invoices(
             continue
         row = apply_turo_invoice(session, invoice, now=now, result=result)
         row.turo_body = item.body
+    session.flush()
+    # After the bodies are stored: a ticket claim is matched by the
+    # reimbursement id on its page.
+    recover_tickets(session)
     session.commit()
     log.info(
         "turo invoices: %d read, %d unparsed, %d matched, %d new, %d merged, "
@@ -342,6 +346,9 @@ def post_hubs(
                 session, item.reservation_id, invoices, now=now
             )
         )
+    # A claim the hub has just called paid, and one charged before tickets
+    # followed their claim (Alejandro's, Dec 13).
+    recover_tickets(session)
     session.commit()
     log.info(
         "turo hubs: %d read, %d unparsed, %d invoice(s) listed, %d paid, %d to read",

@@ -20,13 +20,14 @@ import pytest
 
 from turonomics_api.db.models import (
     ReimbursementInvoice,
+    Ticket,
     Toll,
     Trip,
     TripSource,
     TripState,
     Vehicle,
 )
-from turonomics_api.ingest.reimbursements import relink_invoices
+from turonomics_api.ingest.reimbursements import recover_tickets, relink_invoices
 from turonomics_api.ingest.turo_invoice import (
     TuroInvoiceResult,
     _amounts,
@@ -1068,3 +1069,130 @@ def test_a_filed_claim_the_hub_calls_paid_is_not_read_for_its_status(session, re
     listed = parse_hub(_hub(9, status="PAID"))
     assert listed is not None
     assert hub_to_read(session, RES, listed, now=NOW) == []
+
+
+# ---------------------------------------------------------------------------
+# A paid ticket claim pays off its tickets
+# ---------------------------------------------------------------------------
+
+def _ticket(session, car, rental, summons, *, claim="12189857"):
+    """A ticket filed through Turo in the claim `claim`."""
+    ticket = Ticket(
+        summons_number=summons, plate=car.plate, kind="speed_camera",
+        violation="PHTO SCHOOL ZN SPEED VIOLATION", issued_at=ENDS - td(days=1),
+        fine_cents=5000, due_cents=5000, vehicle_id=car.id, trip_id=rental.id,
+        filed_at=NOW - td(days=3), turo_reimbursement_id=claim,
+        first_seen_at=NOW - td(days=30), last_seen_at=NOW,
+    )
+    session.add(ticket)
+    session.flush()
+    return ticket
+
+
+def _claim(session, rental, *, state, body_claim=12189857):
+    """Alejandro's $100 claim as the pull stores it: Turo's invoice id, and the
+    claim's reimbursement id only on its page."""
+    row = _emailed(session, rental, total=10000, state=state, invoice_id="120047826",
+                   lines=[("Tickets", 10000)])
+    row.turo_body = _body(("TICKETS", "Tickets", 100.0), invoiceId=120047826,
+                          reimbursementId=body_claim)
+    session.flush()
+    return row
+
+
+@requires_db
+def test_a_charged_claim_pays_off_the_tickets_filed_in_it(session, car, rental) -> None:
+    """Alejandro's two tickets stayed open after Turo paid the $100 claim."""
+    first = _ticket(session, car, rental, "6407369757")
+    second = _ticket(session, car, rental, "6407615744")
+    claim = _claim(session, rental, state="charged")
+    assert recover_tickets(session) == 2
+    assert first.recovered_at == claim.charged_at and second.recovered_at == claim.charged_at
+    # Once only.
+    assert recover_tickets(session) == 0
+
+
+@requires_db
+def test_a_claim_not_yet_charged_pays_off_nothing(session, car, rental) -> None:
+    ticket = _ticket(session, car, rental, "6407369757")
+    _claim(session, rental, state="filed")
+    assert recover_tickets(session) == 0
+    assert ticket.recovered_at is None
+
+
+@requires_db
+def test_a_charged_claim_pays_off_only_its_own_tickets(session, car, rental) -> None:
+    """Matched by the claim's id, never by the rental or the amount."""
+    mine = _ticket(session, car, rental, "6407369757")
+    other = _ticket(session, car, rental, "6408260883", claim="99999")
+    unfiled = _ticket(session, car, rental, "6408252229", claim=None)
+    unfiled.filed_at = None
+    _claim(session, rental, state="charged")
+    assert recover_tickets(session) == 1
+    assert mine.recovered_at is not None
+    assert other.recovered_at is None and unfiled.recovered_at is None
+
+
+@requires_db
+def test_a_ticket_the_host_took_on_is_left_alone(session, car, rental) -> None:
+    ticket = _ticket(session, car, rental, "6407369757")
+    ticket.hosts_own_at = NOW - td(days=1)
+    _claim(session, rental, state="charged")
+    assert recover_tickets(session) == 0
+    assert ticket.recovered_at is None
+
+
+@requires_db
+def test_the_hub_calling_a_claim_paid_pays_off_its_tickets(
+    api_client, monkeypatch, session, car, rental
+) -> None:
+    monkeypatch.delenv("TOLLS_TOKEN", raising=False)
+    ticket = _ticket(session, car, rental, "6407369757")
+    _claim(session, rental, state="filed")
+    session.commit()
+    out = api_client.post(
+        "/api/turo/hubs",
+        json={"hubs": [{"reservation_id": RES, "body": _hub(120047826, status="PAID")}]},
+    )
+    assert out.status_code == 200, out.text
+    session.refresh(ticket)
+    assert ticket.recovered_at is not None
+
+
+@requires_db
+def test_a_claim_charged_before_tickets_followed_is_caught_up_on_the_next_pull(
+    api_client, monkeypatch, session, car, rental
+) -> None:
+    """Alejandro's: charged on Dec 13, never read again, tickets still open."""
+    monkeypatch.delenv("TOLLS_TOKEN", raising=False)
+    ticket = _ticket(session, car, rental, "6407369757")
+    _claim(session, rental, state="charged")
+    session.commit()
+    out = api_client.post(
+        "/api/turo/hubs",
+        json={"hubs": [{"reservation_id": RES, "body": _hub(120047826, status="PAID")}]},
+    )
+    assert out.status_code == 200, out.text
+    session.refresh(ticket)
+    assert ticket.recovered_at is not None
+
+
+@requires_db
+def test_reading_the_paid_claims_page_pays_off_its_tickets(
+    api_client, monkeypatch, session, car, rental
+) -> None:
+    """The claim as the extension's filing recorded it, under the reimbursement
+    id, then read from its page with a status Turo uses for paid."""
+    monkeypatch.delenv("TOLLS_TOKEN", raising=False)
+    ticket = _ticket(session, car, rental, "6407369757")
+    _emailed(session, rental, total=10000, state="filed", invoice_id="12189857")
+    session.commit()
+    body = _body(("TICKETS", "Tickets", 100.0), invoiceId=120047826,
+                 reimbursementId=12189857,
+                 reimbursementStatus="RESOLVED_AUTOMATICALLY_OWNER_FAVOR")
+    out = api_client.post(
+        "/api/turo/invoices", json={"invoices": [{"reservation_id": RES, "body": body}]}
+    )
+    assert out.status_code == 200, out.text
+    session.refresh(ticket)
+    assert ticket.recovered_at is not None

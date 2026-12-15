@@ -29,7 +29,7 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from turonomics_api.db.models import ReimbursementInvoice, Toll, Trip
+from turonomics_api.db.models import ReimbursementInvoice, Ticket, Toll, Trip
 from turonomics_api.gmail.parse import INVOICE_CHARGED, ParsedInvoice, names_tolls
 
 log = logging.getLogger("turonomics.ingest.reimbursements")
@@ -401,7 +401,76 @@ def relink_invoices(session: Session, *, now: datetime) -> ReimbursementResult:
             invoice.charged_at = now
         _recover(session, invoice, result)
     _pick_asked(session)
+    recover_tickets(session)
     return result
+
+
+def _claim_ids(invoice: ReimbursementInvoice) -> set[str]:
+    """Every id Turo knows this invoice by: its invoice id, and the
+    reimbursement id its page carries, which is the one a ticket claim records."""
+    ids = {invoice.turo_invoice_id} if invoice.turo_invoice_id else set()
+    body = invoice.turo_body
+    raw = body.get("reimbursementId") if isinstance(body, dict) else None
+    if isinstance(raw, (int, str)) and not isinstance(raw, bool) and str(raw).strip():
+        ids.add(str(raw).strip())
+    return ids
+
+
+def recover_tickets(session: Session) -> int:
+    """Mark paid back every ticket whose claim on Turo has been charged.
+
+    A ticket claim records Turo's reimbursement id when it is filed
+    (`turo_reimbursement_id`); the invoice it became carries the same id on its
+    page. Matched by that id only, never by amount: a paid claim pays off the
+    tickets it was filed for and nothing else. Before this nothing did, so
+    Alejandro's two tickets stayed open after Turo paid the $100 claim on Dec 13.
+
+    Forwards only, like the invoice it follows. Returns how many were marked.
+    """
+    tickets = session.scalars(
+        select(Ticket).where(
+            Ticket.filed_at.is_not(None),
+            Ticket.recovered_at.is_(None),
+            Ticket.hosts_own_at.is_(None),
+            Ticket.turo_reimbursement_id.is_not(None),
+            Ticket.trip_id.is_not(None),
+        )
+    ).all()
+    if not tickets:
+        return 0
+    trips = {t.trip_id for t in tickets}
+    reservations = {
+        trip.id: trip.turo_trip_id
+        for trip in session.scalars(select(Trip).where(Trip.id.in_(trips)))
+        if trip.turo_trip_id
+    }
+    paid: dict[tuple[str, str], datetime] = {}
+    for invoice in session.scalars(
+        select(ReimbursementInvoice).where(
+            ReimbursementInvoice.state == INVOICE_CHARGED,
+            ReimbursementInvoice.charged_at.is_not(None),
+            ReimbursementInvoice.reservation_id.in_(set(reservations.values())),
+        )
+    ):
+        assert invoice.charged_at is not None
+        for claim in _claim_ids(invoice):
+            paid[(invoice.reservation_id, claim)] = invoice.charged_at
+    marked = 0
+    for ticket in tickets:
+        reservation = reservations.get(ticket.trip_id) if ticket.trip_id else None
+        claim = (ticket.turo_reimbursement_id or "").strip()
+        when = paid.get((reservation, claim)) if reservation and claim else None
+        if when is None:
+            continue
+        ticket.recovered_at = when
+        marked += 1
+        log.info(
+            "ticket %s paid back: claim %s on reservation %s was charged",
+            ticket.summons_number, claim, reservation,
+        )
+    if marked:
+        session.flush()
+    return marked
 
 
 def _pick_asked(session: Session) -> None:

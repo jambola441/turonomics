@@ -15,9 +15,10 @@ Both are kept whole on the trip for its view. Neither carries an image URL —
 the photos are ids — so the view counts and times them rather than showing
 them until the URL pattern is known.
 
-Read once a trip has started, and again until a few days after it ends:
-photos and messages keep arriving through the return and the inspection, and
-after that a trip's thread is history.
+Read from a couple of weeks before a trip starts, and again until a few days
+after it ends: guests write before pickup (an earlier start, a question about
+the car), photos and messages keep arriving through the return and the
+inspection, and after that a trip's thread is history.
 """
 
 from __future__ import annotations
@@ -38,14 +39,19 @@ from turonomics_api.names import repair_mojibake
 # the guest's return photos, the host's inspection, a dispute about either.
 SETTLES_AFTER = timedelta(days=5)
 
+# How far ahead of a trip's start its thread is worth reading: a guest asking
+# to change a booked trip writes in the days before pickup.
+READ_AHEAD = timedelta(days=14)
+
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def wanted_extras(session: Session, *, now: datetime, limit: int = 40) -> list[str]:
     """Reservations whose photos and messages are worth reading this pull.
 
-    Started, not cancelled, and either never read or read before the trip had
-    settled. Never-read first, so a long history is worked through over a few
+    Starting within READ_AHEAD or already started, not cancelled, and either
+    never read or read before the trip had settled. An upcoming trip has not
+    settled, so its thread is read again every pull until it has. Never-read first, so a long history is worked through over a few
     pulls rather than the newest few being refreshed every time.
     """
     rows = session.scalars(
@@ -53,7 +59,7 @@ def wanted_extras(session: Session, *, now: datetime, limit: int = 40) -> list[s
         .where(
             Trip.turo_trip_id.is_not(None),
             Trip.state != TripState.cancelled,
-            Trip.starts_at <= now,
+            Trip.starts_at <= now + READ_AHEAD,
             or_(
                 Trip.extras_synced_at.is_(None),
                 Trip.extras_synced_at < Trip.ends_at + SETTLES_AFTER,

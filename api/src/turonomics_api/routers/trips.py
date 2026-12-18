@@ -393,6 +393,7 @@ class ViewCommand(BaseModel):
 class ViewReceipt(BaseModel):
     """Turo's receipt for the rental, as lines a person reads."""
 
+    costs: list[Fact] = []
     earnings: list[Fact]
     reimbursements: list[Fact]
     total_earned: str | None
@@ -485,6 +486,7 @@ def _receipt_view(trip: Trip) -> ViewReceipt | None:
     if summary is None:
         return None
     return ViewReceipt(
+        costs=[Fact(label=label, value=value) for label, value in summary["costs"]],
         earnings=[Fact(label=label, value=value) for label, value in summary["earnings"]],
         reimbursements=[
             Fact(label=label, value=value) for label, value in summary["reimbursements"]

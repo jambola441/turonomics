@@ -25,6 +25,7 @@ from turonomics_api.db.models import (
     Vehicle,
 )
 from turonomics_api.ingest.turo_receipt import (
+    UPCOMING_WITHIN,
     ReceiptResult,
     apply_receipt,
     is_receipt,
@@ -58,7 +59,10 @@ def _receipt(*reimbursements: tuple[str, Any], total: Any = "$87.20") -> dict[st
         ],
         "reimbursementHeaderLabel": "Reimbursements",
         "reimbursementLineItems": [_line(label, value) for label, value in reimbursements],
-        "costDetailLineItems": [],
+        "costDetailLineItems": [
+            _line("$140/day x 3 days", "$420.00"),
+            _line("Early bird discount", "-$42.00", "CURRENCY_NEGATIVE"),
+        ],
         "disputes": None,
         "refundLineItems": None,
     }
@@ -103,6 +107,7 @@ def test_an_error_body_is_not_a_receipt() -> None:
 def test_the_summary_reads_like_the_receipt() -> None:
     summary = receipt_summary(_receipt(("Tolls", "$30.07")))
     assert summary == {
+        "costs": [("$140/day x 3 days", "$420.00"), ("Early bird discount", "-$42.00")],
         "earnings": [("Turo fee", "-$9.00"), ("Total earned", "$87.20")],
         "reimbursements": [("Tolls", "$30.07")],
         "total_earned": "$87.20",
@@ -286,6 +291,29 @@ def test_a_settled_rental_is_only_read_the_first_time(session, car, rental) -> N
     rental.receipt_synced_at = NOW - td(days=30)
     session.flush()
     assert RES not in wanted_receipts(session, now=NOW)
+
+
+@requires_db
+def test_a_trip_starting_soon_is_read_for_its_price(session, car) -> None:
+    """A booked trip inside UPCOMING_WITHIN is read, and again a day later; one
+    further out, or already read today, is not."""
+    def booked(rid: str, starts: datetime, synced: datetime | None = None) -> Trip:
+        trip = Trip(
+            vehicle_id=car.id, turo_trip_id=rid, guest_name="G", starts_at=starts,
+            ends_at=starts + td(days=3), state=TripState.upcoming, source=TripSource.email,
+            receipt_synced_at=synced,
+        )
+        session.add(trip)
+        return trip
+
+    booked("soon", NOW + td(days=6))
+    booked("read_today", NOW + td(days=3), synced=NOW - td(hours=2))
+    booked("read_yesterday", NOW + td(days=4), synced=NOW - td(days=2))
+    booked("far", NOW + UPCOMING_WITHIN + td(hours=1))
+    session.flush()
+    wanted = wanted_receipts(session, now=NOW)
+    assert "soon" in wanted and "read_yesterday" in wanted
+    assert "read_today" not in wanted and "far" not in wanted
 
 
 @requires_db

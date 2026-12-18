@@ -27,7 +27,7 @@ import type { Caller, SettingOutcome } from "./turo-settings.js";
 type Values = Record<string, unknown>;
 type Money = { amount?: unknown } | null | undefined;
 
-export const PRICING_OPERATIONS = ["price_calendar", "market", "prices"] as const;
+export const PRICING_OPERATIONS = ["price_calendar", "market", "discounts", "prices"] as const;
 
 /** At most this many days a price_calendar read returns. */
 const MAX_DAYS = 120;
@@ -271,6 +271,10 @@ export async function runPricing(
       // only the monthly figures are read.
       return { ok: true, result: "read the market", detail: { current: marketSummary((reply.body ?? {}) as Values) } };
     }
+    if (operation === "discounts") {
+      if (mode === "write") return { ok: false, result: "discounts is read only" };
+      return { ok: true, result: "read the discounts", detail: { current: await readDiscounts(call, vehicle) } };
+    }
     if (mode !== "write") return { ok: false, result: "prices is a change; read price_calendar" };
 
     const ask = parseAsk(values);
@@ -338,4 +342,51 @@ export async function runPricing(
     if (error instanceof Refused) return { ok: false, result: error.message };
     return { ok: false, result: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/**
+ * The car's discounts as the Pricing & discounts page shows them: the
+ * default daily price, the trip-length discounts (percent off), the early
+ * booking discount, the non-refundable discount and the allowed ranges.
+ * Three reads, seen on the page on 2026-12-18:
+ *   GET /api/your_car/price?vehicleId=<id>
+ *   GET /api/your_car/price/non_refundable_discount?vehicleId=<id>
+ *   GET /api/v1/vehicles/<id>/discount-criteria
+ */
+export async function readDiscounts(call: Caller, vehicle: string): Promise<Values> {
+  const id = encodeURIComponent(vehicle);
+  const read = async (path: string): Promise<Values> => {
+    const reply = await call({ method: "GET", path });
+    if (reply.status !== 200) throw new Error(`Turo answered ${reply.status} reading ${path.split("?")[0]}`);
+    return (reply.body ?? {}) as Values;
+  };
+  const price = await read(`/api/your_car/price?vehicleId=${id}`);
+  const nonRefundable = await read(`/api/your_car/price/non_refundable_discount?vehicleId=${id}`);
+  const criteria = await read(`/api/v1/vehicles/${id}/discount-criteria`);
+  const current = (price.currentPrice ?? {}) as Values;
+  const percent = (key: string): number | null => (typeof current[key] === "number" ? (current[key] as number) : null);
+  const early = ((price.earlyBookingDiscount as Values | undefined)?.earlyBookingDiscounts ?? []) as Values[];
+  const distance = (key: string): unknown => ((criteria[key] as Values | undefined)?.distanceLimit ?? null);
+  return {
+    default_daily_price: percent("defaultDaily"),
+    dynamic_pricing: price.dynamicPricingEnrolled === true,
+    trip_length_percent_off: {
+      three_days: percent("threeDayDiscountPercentage"),
+      one_week: percent("weeklyDiscountPercentage"),
+      two_weeks: percent("twoWeekDiscountPercentage"),
+      three_weeks: percent("threeWeekDiscountPercentage"),
+      one_month: percent("monthlyDiscountPercentage"),
+      two_months: percent("twoMonthDiscountPercentage"),
+      three_months: percent("threeMonthDiscountPercentage"),
+      six_months: percent("sixMonthDiscountPercentage"),
+    },
+    early_booking: early.map((e) => ({
+      when: e.description ?? e.discountTier ?? null,
+      percent_off: ((e.discount as Values | undefined)?.discountText as string | undefined) ?? null,
+    })),
+    non_refundable_percent_off: typeof nonRefundable.selectedDiscountOption === "number" ? nonRefundable.selectedDiscountOption : null,
+    non_refundable_options: Array.isArray(nonRefundable.discountOptions) ? nonRefundable.discountOptions : [],
+    distance_included: { per_day: distance("threeDayDiscount"), per_week: distance("weeklyDiscount"), per_month: distance("monthlyDiscount") },
+    ranges: price.priceRanges ?? null,
+  };
 }

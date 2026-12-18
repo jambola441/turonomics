@@ -46,6 +46,11 @@ REREAD_AFTER = timedelta(days=1)
 # trip's receipt fills in over a few pulls without a burst of requests to Turo.
 BACKFILL_PER_PULL = 10
 
+# A booked trip starting this soon has its receipt read (and re-read daily),
+# so its price lines (daily rate, discounts) are there when a guest asks to
+# change the trip before pickup.
+UPCOMING_WITHIN = timedelta(days=14)
+
 
 def money_cents(value: Any) -> int | None:
     """"$30.07", "-$30.07", "(30.07)", 30.07 or {"amount": 30.07}, in cents."""
@@ -116,7 +121,8 @@ def wanted_receipts(session: Session, *, now: datetime, limit: int = 20) -> list
     """Reservations whose receipt is worth reading this pull.
 
     First the rentals with a reimbursement that is not yet charged — the ones a
-    receipt can settle — then, up to a small number, rentals never read, so the
+    receipt can settle — then booked trips starting within UPCOMING_WITHIN, for
+    their price lines, then, up to a small number, rentals never read, so the
     rest fill in over a few pulls.
     """
     outstanding = session.scalars(
@@ -134,6 +140,24 @@ def wanted_receipts(session: Session, *, now: datetime, limit: int = 20) -> list
         .limit(limit)
     ).all()
     out = [r for r in dict.fromkeys(outstanding) if r]
+    upcoming = session.scalars(
+        select(Trip.turo_trip_id)
+        .where(
+            Trip.turo_trip_id.is_not(None),
+            Trip.state == TripState.upcoming,
+            Trip.starts_at > now,
+            Trip.starts_at <= now + UPCOMING_WITHIN,
+            or_(
+                Trip.receipt_synced_at.is_(None),
+                Trip.receipt_synced_at < now - REREAD_AFTER,
+            ),
+        )
+        .order_by(Trip.starts_at)
+        .limit(limit)
+    ).all()
+    for r in upcoming:
+        if r and r not in out and len(out) < limit:
+            out.append(r)
     room = min(BACKFILL_PER_PULL, limit - len(out))
     if room > 0:
         fresh = session.scalars(
@@ -353,7 +377,10 @@ def apply_receipt(
 
 
 def receipt_summary(body: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """The receipt as a person reads it: lines with their amounts, and the total."""
+    """The receipt as a person reads it: lines with their amounts, and the total.
+
+    costs are the guest's side (daily rate, discounts, fees); earnings and
+    reimbursements the host's."""
     if not isinstance(body, Mapping):
         return None
 
@@ -362,6 +389,7 @@ def receipt_summary(body: Mapping[str, Any] | None) -> dict[str, Any] | None:
         return f"{sign}${abs(cents) / 100:,.2f}"
 
     return {
+        "costs": [(label, show(cents)) for label, cents, _ in _lines(body, "costDetailLineItems")],
         "earnings": [(label, show(cents)) for label, cents, _ in _lines(body, "earningLineItems")],
         "reimbursements": [(label, show(cents)) for label, cents, _ in _lines(body, "reimbursementLineItems")],
         "total_earned": show(c) if (c := total_earned_cents(body)) is not None else None,

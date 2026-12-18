@@ -271,7 +271,13 @@ test("the discounts read is the Pricing & discounts page, and writes nothing", a
   };
   const out = await runSetting({ operation: "discounts", mode: "read", vehicle_id: CAR, values: {} }, call, noWait);
   assert.equal(out.ok, true, out.result);
-  const d = out.detail?.current as Record<string, any>;
+  const d = out.detail?.current as {
+    default_daily_price: number;
+    trip_length_percent_off: { three_days: number; one_week: number };
+    non_refundable_percent_off: number;
+    early_booking: { when: string; percent_off: string }[];
+    distance_included: { per_day: { scalar: number } };
+  };
   assert.equal(d.default_daily_price, 77);
   assert.equal(d.trip_length_percent_off.three_days, 20);
   assert.equal(d.trip_length_percent_off.one_week, 25);

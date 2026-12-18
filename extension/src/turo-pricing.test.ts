@@ -241,3 +241,51 @@ test("prices need a car", async () => {
   assert.equal(out.ok, false);
   assert.equal(turo.calls.length, 0);
 });
+
+test("the discounts read is the Pricing & discounts page, and writes nothing", async () => {
+  // Shapes as Turo answered on 2026-12-18 (trimmed).
+  const replies: Record<string, unknown> = {
+    [`/api/your_car/price?vehicleId=${CAR}`]: {
+      currentPrice: {
+        defaultDaily: 77, threeDayDiscountPercentage: 20, weeklyDiscountPercentage: 25,
+        twoWeekDiscountPercentage: 30, threeWeekDiscountPercentage: 35, monthlyDiscountPercentage: 50,
+        twoMonthDiscountPercentage: 50, threeMonthDiscountPercentage: 50, sixMonthDiscountPercentage: 0,
+      },
+      dynamicPricingEnrolled: true,
+      earlyBookingDiscount: { earlyBookingDiscounts: [
+        { description: "7+ days in advance", discount: { discountPercentage: "ZERO", discountText: "None" }, discountTier: "SEVEN_DAY_DISCOUNT" },
+      ] },
+      priceRanges: { dailyPriceRange: { minimumPrice: 45, maximumPrice: 405 } },
+    },
+    [`/api/your_car/price/non_refundable_discount?vehicleId=${CAR}`]: { discountOptions: [15, 10, 0], selectedDiscountOption: 10 },
+    [`/api/v1/vehicles/${CAR}/discount-criteria`]: {
+      threeDayDiscount: { distanceLimit: { scalar: 200, unit: "MI", unlimited: false } },
+      weeklyDiscount: { distanceLimit: { scalar: 1050, unit: "MI", unlimited: false } },
+      monthlyDiscount: { distanceLimit: { scalar: 3300, unit: "MI", unlimited: false } },
+    },
+  };
+  const calls: TuroCall[] = [];
+  const call = async (c: TuroCall): Promise<TuroReply> => {
+    calls.push(c);
+    return c.path in replies ? { status: 200, body: replies[c.path] } : { status: 404, body: null };
+  };
+  const out = await runSetting({ operation: "discounts", mode: "read", vehicle_id: CAR, values: {} }, call, noWait);
+  assert.equal(out.ok, true, out.result);
+  const d = out.detail?.current as {
+    default_daily_price: number;
+    trip_length_percent_off: { three_days: number; one_week: number };
+    non_refundable_percent_off: number;
+    early_booking: { when: string; percent_off: string }[];
+    distance_included: { per_day: { scalar: number } };
+  };
+  assert.equal(d.default_daily_price, 77);
+  assert.equal(d.trip_length_percent_off.three_days, 20);
+  assert.equal(d.trip_length_percent_off.one_week, 25);
+  assert.equal(d.non_refundable_percent_off, 10);
+  assert.deepEqual(d.early_booking, [{ when: "7+ days in advance", percent_off: "None" }]);
+  assert.equal(d.distance_included.per_day.scalar, 200);
+  assert.ok(calls.every((c) => c.method === "GET"));
+
+  const write = await runSetting({ operation: "discounts", mode: "write", vehicle_id: CAR, values: {} }, call, noWait);
+  assert.equal(write.ok, false);
+});

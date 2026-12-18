@@ -13,6 +13,7 @@ import pytest
 
 from turonomics_api.db.models import Trip, TripSource, TripState, Vehicle
 from turonomics_api.ingest.turo_extras import (
+    READ_AHEAD,
     SETTLES_AFTER,
     ExtrasResult,
     apply_extras,
@@ -95,18 +96,21 @@ def _trip(session, car, rid: str, *, starts: datetime, ends: datetime,
 
 @requires_db
 def test_which_trips_are_read(session, car) -> None:
-    """Started and not settled, never-read first. A trip read after it settled
-    is history, and an upcoming one has nothing yet."""
+    """Started or starting soon, and not settled, never-read first. A trip read
+    after it settled is history; one starting further out than READ_AHEAD
+    is left until it is near."""
     _trip(session, car, "never", starts=NOW - td(days=40), ends=NOW - td(days=38))
     _trip(session, car, "settled", starts=NOW - td(days=30), ends=NOW - td(days=28),
           synced=NOW - td(days=28) + SETTLES_AFTER + td(hours=1))
     _trip(session, car, "unsettled", starts=NOW - td(days=3), ends=NOW - td(days=1),
           synced=NOW - td(hours=6))
     _trip(session, car, "upcoming", starts=NOW + td(days=2), ends=NOW + td(days=4),
-          state=TripState.upcoming)
+          state=TripState.upcoming, synced=NOW - td(hours=6))
+    _trip(session, car, "far off", starts=NOW + READ_AHEAD + td(hours=1),
+          ends=NOW + READ_AHEAD + td(days=2), state=TripState.upcoming)
     _trip(session, car, "cancelled", starts=NOW - td(days=5), ends=NOW - td(days=4),
           state=TripState.cancelled)
-    assert wanted_extras(session, now=NOW) == ["never", "unsettled"]
+    assert wanted_extras(session, now=NOW) == ["never", "upcoming", "unsettled"]
 
 
 @requires_db

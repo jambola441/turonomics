@@ -99,6 +99,11 @@ SETTINGS: dict[str, Setting] = {
     "market": Setting(CAR, (
         "Comparable cars near this one by month: median, weekday and weekend prices, how "
         "many there are and how booked (utilization_percent). Read only.")),
+    "discounts": Setting(CAR, (
+        "The car's discounts as Pricing & discounts shows them: default_daily_price, "
+        "trip_length_percent_off (three_days, one_week ... six_months), early_booking, "
+        "non_refundable_percent_off, distance included per day, week and month, and "
+        "Turo's allowed ranges. Read only; extension 1.28.0 or later.")),
     "prices": Setting(CAR, (
         "Set calendar prices. values: prices, a list of {date: YYYY-MM-DD, amount: whole "
         "dollars}, and/or automatic, a list of dates to give back to Turo's automatic "

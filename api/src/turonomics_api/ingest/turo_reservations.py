@@ -114,6 +114,16 @@ def find_reservations(body: Any, *, depth: int = 0) -> Iterator[Mapping[str, Any
             yield from find_reservations(value, depth=depth + 1)
 
 
+def is_cancelled_status(status: str | None) -> bool:
+    """Whether a Turo status code says the reservation was cancelled.
+
+    Turo has more than one spelling: ``CANCELLED``, and variants naming who
+    cancelled (``CANCELLED_BY_GUEST``, ``CANCELLED_BY_HOST``) — and American
+    spelling turns up as ``CANCELED``. All contain ``CANCEL``.
+    """
+    return isinstance(status, str) and "CANCEL" in status.upper()
+
+
 @dataclass(frozen=True)
 class TuroReservation:
     reservation_id: str
@@ -130,7 +140,7 @@ class TuroReservation:
         # By the status alone. The conversation feed carries a
         # `cancelledRequest` span on reservations that are plainly booked, so
         # its presence says nothing.
-        return bool(self.status) and "CANCEL" in (self.status or "").upper()
+        return is_cancelled_status(self.status)
 
 
 def parse_reservation(entry: Mapping[str, Any]) -> TuroReservation | None:
@@ -169,6 +179,9 @@ class ReservationsResult:
     found: int = 0
     known: int = 0
     created: list[str] = field(default_factory=list)
+    # Reservations already here that Turo now lists as cancelled, and which
+    # were marked so: a guest who cancels gets no new email that says so.
+    cancelled: list[str] = field(default_factory=list)
     # Reservations on a car this fleet cannot place. Reported with the plate,
     # because a trip has to belong to a car and guessing which is the mistake
     # the email matcher was written to avoid.
@@ -210,8 +223,9 @@ def apply_reservations(
     Returns the reservation ids the body held, in order, so the caller can
     tell a page it has seen before from a new one.
 
-    A reservation already here is left alone: the detail pull is what keeps
-    its times current, from a payload that says more than any list does.
+    A reservation already here is left alone, but for one thing: if Turo now
+    lists it as cancelled, it is marked cancelled. The detail pull is what
+    keeps its times current, from a payload that says more than any list does.
     """
     ids: list[str] = []
     seen: set[str] = set()
@@ -226,10 +240,17 @@ def apply_reservations(
         ids.append(reservation.reservation_id)
         result.found += 1
         existing = session.scalar(
-            select(Trip.id).where(Trip.turo_trip_id == reservation.reservation_id)
+            select(Trip).where(Trip.turo_trip_id == reservation.reservation_id)
         )
         if existing is not None:
             result.known += 1
+            # One way only: nothing reinstates a cancelled Turo reservation, and
+            # a stale list page must not revive one.
+            if reservation.cancelled and existing.state is not TripState.cancelled:
+                existing.state = TripState.cancelled
+                existing.synced_at = now
+                result.cancelled.append(reservation.reservation_id)
+                log.info("turo list: reservation %s cancelled", reservation.reservation_id)
             continue
         vehicle = _vehicle(session, reservation)
         if vehicle is None:

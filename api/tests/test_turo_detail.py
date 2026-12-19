@@ -667,3 +667,101 @@ def test_a_reservation_turo_offers_an_invoice_hub_for_says_so() -> None:
     assert plain is not None and plain.has_invoices is False
     missing = parse_detail(_detail())
     assert missing is not None and missing.has_invoices is False
+
+
+# ---------------------------------------------------------------------------
+# A guest's cancellation
+# ---------------------------------------------------------------------------
+#
+# Reservation 64118221: cancelled by the guest on Turo, its detail read
+# statusCode CANCELLED and a $0.00 receipt, and the trip here stayed
+# "upcoming" — so the car looked booked over New Year.
+
+
+@pytest.fixture()
+def booked(session, jerry):
+    row = Trip(
+        vehicle_id=jerry.id,
+        turo_trip_id="64118221",
+        guest_name="Jianan",
+        starts_at=datetime(2026, 12, 31, 15, 0, tzinfo=UTC),
+        ends_at=datetime(2027, 1, 3, 15, 0, tzinfo=UTC),
+        state=TripState.upcoming,
+        source=TripSource.email,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def _with_status(body: dict[str, Any], status: str) -> dict[str, Any]:
+    body["statusCode"] = status
+    return body
+
+
+def _booked_detail(trip: Trip, status: str) -> dict[str, Any]:
+    return _with_status(
+        _detail(reservation=trip.turo_trip_id, start=trip.starts_at, end=trip.ends_at),
+        status,
+    )
+
+
+def test_the_status_is_read() -> None:
+    parsed = parse_detail(_with_status(_detail(), "CANCELLED"))
+    assert parsed is not None and parsed.status == "CANCELLED" and parsed.cancelled
+
+
+@pytest.mark.parametrize("status", ["BOOKED", "COMPLETED", "IN_PROGRESS"])
+def test_a_status_that_is_not_a_cancellation_is_not_one(status) -> None:
+    parsed = parse_detail(_with_status(_detail(), status))
+    assert parsed is not None and parsed.cancelled is False
+
+
+@requires_db
+@pytest.mark.parametrize(
+    "status", ["CANCELLED", "CANCELLED_BY_GUEST", "CANCELLED_BY_HOST", "CANCELED"]
+)
+def test_a_known_trip_turo_says_is_cancelled_is_marked_cancelled(
+    session, booked, status
+) -> None:
+    detail = parse_detail(_booked_detail(booked, status))
+    assert detail is not None
+    result = DetailResult()
+    apply_detail(session, detail, now=NOW, result=result)
+    assert booked.state is TripState.cancelled
+    assert result.cancelled == ["64118221"]
+
+
+@requires_db
+def test_a_booked_trip_stays_booked(session, booked) -> None:
+    detail = parse_detail(_booked_detail(booked, "BOOKED"))
+    assert detail is not None
+    result = DetailResult()
+    apply_detail(session, detail, now=NOW, result=result)
+    assert booked.state is TripState.upcoming
+    assert result.cancelled == []
+
+
+@requires_db
+def test_a_cancelled_trip_is_not_revived_by_a_stale_status(session, booked) -> None:
+    booked.state = TripState.cancelled
+    session.flush()
+    detail = parse_detail(_booked_detail(booked, "BOOKED"))
+    assert detail is not None
+    result = DetailResult()
+    apply_detail(session, detail, now=NOW, result=result)
+    assert booked.state is TripState.cancelled
+    assert result.cancelled == [], "already cancelled is not news"
+
+
+@requires_db
+def test_the_pull_marks_a_guests_cancellation(
+    api_client, monkeypatch, session, booked
+) -> None:
+    monkeypatch.delenv("TOLLS_TOKEN", raising=False)
+    body = {"details": [_booked_detail(booked, "CANCELLED")]}
+    response = api_client.post("/api/turo/details", json=body)
+    assert response.status_code == 200
+    assert response.json()["cancelled"] == ["64118221"]
+    session.expire_all()
+    assert session.get(Trip, booked.id).state is TripState.cancelled

@@ -20,12 +20,16 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from turonomics_api.db.base import get_session
+from turonomics_api.db.models import Trip
 from turonomics_api.ingest.reimbursements import recover_tickets, relink_invoices
+from turonomics_api.ingest.tasks import refresh_move_task
 from turonomics_api.ingest.tickets import rematch_tickets
 from turonomics_api.ingest.tolls import rematch_unattributed
+from turonomics_api.ingest.turnaround import refresh_turnaround_tasks
 from turonomics_api.ingest.turo_detail import (
     DetailResult,
     apply_detail,
@@ -105,6 +109,8 @@ class DetailsResponse(BaseModel):
     retimed: list[str]
     wrong_plate: list[str]
     recarred: list[str] = []
+    # Reservations Turo now says are cancelled, marked cancelled here.
+    cancelled: list[str] = []
     # Crossings that found a rental once the times moved, and invoices that
     # could be reconciled as a result.
     tolls_rematched: int
@@ -150,6 +156,21 @@ def grace(session: DbSession) -> GraceResponse:
     return GraceResponse(lines=lines, verdict=read_grace(lines))
 
 
+def _refresh_cancelled(session: Session, reservations: list[str], *, now: datetime) -> None:
+    """Re-derive the tasks of each car that just lost a booking.
+
+    A cancelled rental changes whether a street-cleaning move applies and
+    whether there is turnaround work to do, as it does in the mail ingest.
+    """
+    if not reservations:
+        return
+    session.flush()
+    trips = session.scalars(select(Trip).where(Trip.turo_trip_id.in_(reservations))).all()
+    for vehicle in {trip.vehicle for trip in trips if trip.vehicle is not None}:
+        refresh_move_task(session, vehicle=vehicle, now=now)
+        refresh_turnaround_tasks(session, vehicle=vehicle, now=now)
+
+
 @router.post("/details", response_model=DetailsResponse)
 def post_details(
     payload: DetailsIn,
@@ -183,6 +204,7 @@ def post_details(
         rematched = rematch_unattributed(session)
         rematch_tickets(session)
         relink_invoices(session, now=now)
+    _refresh_cancelled(session, result.cancelled, now=now)
     session.commit()
 
     log.info(
@@ -201,6 +223,8 @@ def post_details(
         log.info("turo pull: moved to the car Turo has — %s", line)
     for line in result.wrong_plate:
         log.warning("turo pull: plate disagrees — %s", line)
+    for line in result.cancelled:
+        log.info("turo pull: cancelled on Turo — %s", line)
 
     return DetailsResponse(
         seen=result.seen,
@@ -210,6 +234,7 @@ def post_details(
         retimed=result.retimed,
         wrong_plate=result.wrong_plate,
         recarred=result.recarred,
+        cancelled=result.cancelled,
         tolls_rematched=rematched,
         invoice_hubs=hubs,
         grace_periods=describe_grace_periods(session),
@@ -373,6 +398,8 @@ class ReservationsResponse(BaseModel):
     found: int
     known: int
     created: list[str]
+    # Reservations already here that Turo now lists as cancelled.
+    cancelled: list[str] = []
     unmatched: list[str]
     unreadable: int
     # The reservation ids on this page, in order, so the extension can tell a
@@ -409,7 +436,9 @@ def post_reservations(
     """
     require_token(authorization)
     result = ReservationsResult()
-    ids = apply_reservations(session, payload.body, now=datetime.now(UTC), result=result)
+    now = datetime.now(UTC)
+    ids = apply_reservations(session, payload.body, now=now, result=result)
+    _refresh_cancelled(session, result.cancelled, now=now)
     session.commit()
     if result.created or result.unmatched:
         log.info(
@@ -424,6 +453,7 @@ def post_reservations(
         found=result.found,
         known=result.known,
         created=result.created,
+        cancelled=result.cancelled,
         unmatched=result.unmatched,
         unreadable=result.unreadable,
         ids=ids,

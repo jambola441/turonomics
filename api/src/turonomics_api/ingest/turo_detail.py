@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from turonomics_api.db.models import Trip, TripState, Vehicle
+from turonomics_api.ingest.turo_reservations import is_cancelled_status
 from turonomics_api.plates import normalize_plate
 
 log = logging.getLogger("turonomics.ingest.turo_detail")
@@ -76,6 +77,12 @@ class ReservationDetail:
     # Whether Turo offers this reservation's invoice hub, which it does only
     # when there is an invoice to show. Saves fetching a hub for every rental.
     has_invoices: bool = False
+    # Turo's ``statusCode``: BOOKED, COMPLETED, CANCELLED and the like.
+    status: str | None = None
+
+    @property
+    def cancelled(self) -> bool:
+        return is_cancelled_status(self.status)
 
 
 def _interval(starts: datetime, ends: datetime) -> str:
@@ -110,7 +117,9 @@ def parse_detail(payload: Mapping[str, Any]) -> ReservationDetail | None:
     plate = registration.get("licensePlate")
     allowed = payload.get("allowedToRequestReimbursement")
     actions = payload.get("reservationActions")
+    status = payload.get("statusCode")
     return ReservationDetail(
+        status=status if isinstance(status, str) else None,
         has_invoices=isinstance(actions, list) and "VIEW_INVOICE_HUB" in actions,
         reservation_id=str(reservation),
         starts_at=_moment(booking.get("start")),
@@ -137,6 +146,10 @@ class DetailResult:
     # A rental not yet started that the host put on another of the fleet's
     # cars on Turo, and which was moved to it here: "reservation: was -> now".
     recarred: list[str] = field(default_factory=list)
+    # Rentals Turo now says are cancelled, and which were marked so here. A
+    # guest's cancellation sends the host no email this app reads as one, so
+    # without this the trip stayed "upcoming" and the car looked booked.
+    cancelled: list[str] = field(default_factory=list)
 
 
 def apply_detail(
@@ -193,6 +206,12 @@ def apply_detail(
         result.retimed.append(f"{detail.reservation_id}: {was} -> {now_is}")
         trip.starts_at = starts
         trip.ends_at = ends
+
+    # One way only, as in the mail ingest: a cancelled reservation is not
+    # reinstated, so no later status moves a trip out of cancelled.
+    if detail.cancelled and trip.state is not TripState.cancelled:
+        trip.state = TripState.cancelled
+        result.cancelled.append(detail.reservation_id)
 
     trip.grace_period_ends_at = detail.grace_period_ends_at
     trip.can_file_reimbursement = detail.can_file_reimbursement

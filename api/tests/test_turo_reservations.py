@@ -210,6 +210,41 @@ def test_a_known_reservation_is_left_to_the_detail_pull(session, car) -> None:
 
 
 @requires_db
+@pytest.mark.parametrize("status", ["CANCELLED", "CANCELLED_BY_GUEST"])
+def test_a_known_reservation_turo_lists_as_cancelled_is_marked_cancelled(
+    session, car, status
+) -> None:
+    """The one thing a list does change on a trip already here.
+
+    A guest who cancels sends no email this app reads as a cancellation, so
+    the trip stayed upcoming and the car looked booked.
+    """
+    later = NOW + td(days=80)
+    session.add(Trip(
+        vehicle_id=car.id, turo_trip_id="1", guest_name="Jianan",
+        starts_at=later, ends_at=later + td(days=3), state=TripState.upcoming,
+        source=TripSource.email,
+    ))
+    session.flush()
+    _, result = _apply(session, _history([_trip(1, later, later + td(days=3), status=status)]))
+    assert result.known == 1 and result.created == []
+    assert result.cancelled == ["1"]
+    assert session.query(Trip).one().state is TripState.cancelled
+
+
+@requires_db
+def test_a_cancelled_reservation_is_not_revived_by_a_list(session, car) -> None:
+    session.add(Trip(
+        vehicle_id=car.id, turo_trip_id="1", starts_at=JUNE, ends_at=JUNE + td(days=2),
+        state=TripState.cancelled, source=TripSource.email,
+    ))
+    session.flush()
+    _, result = _apply(session, _history([_trip(1, JUNE, JUNE + td(days=2))]))
+    assert result.cancelled == []
+    assert session.query(Trip).one().state is TripState.cancelled
+
+
+@requires_db
 @pytest.mark.parametrize(
     ("vehicle", "how"),
     [

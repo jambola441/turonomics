@@ -22,7 +22,7 @@ function day(n: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-interface Day { price: number; source: "OWNER" | "DYNAMIC"; booked: boolean }
+interface Day { price: number; source: "OWNER" | "DYNAMIC"; booked: boolean; edge?: boolean }
 
 function fakeTuro(options: { fail?: string[]; lagReads?: number } = {}) {
   const calls: TuroCall[] = [];
@@ -30,6 +30,8 @@ function fakeTuro(options: { fail?: string[]; lagReads?: number } = {}) {
   for (let n = -5; n < 400; n++) days.set(day(n), { price: 60, source: "DYNAMIC", booked: false });
   days.set(day(3), { price: 80, source: "OWNER", booked: false });
   days.set(day(5), { price: 70, source: "DYNAMIC", booked: true });
+  // A trip's last day: booked, but Turo still lets the host price it.
+  days.set(day(9), { price: 127, source: "OWNER", booked: true, edge: true });
   const requests = new Map<string, { date: string; dateStatus: string }[]>();
   let nextRequest = 1;
   // The calendar as it was before the last write, shown for this many reads.
@@ -55,7 +57,7 @@ function fakeTuro(options: { fail?: string[]; lagReads?: number } = {}) {
         dailyData.push({
           date,
           price: { price: money(x.price), source: x.source },
-          priceEditable: !x.booked,
+          priceEditable: !x.booked || x.edge === true,
           minPrice: money(30),
           maxPrice: money(500),
           overpricedThreshold: x.booked ? null : money(90),
@@ -135,6 +137,36 @@ test("a booked date is refused, and nothing at all is written", async () => {
   assert.match(out.result, new RegExp(`${day(5)} has a reservation`));
   assert.equal(writes(turo.calls).length, 0);
   assert.equal(turo.days.get(day(4))?.price, 60, "the good date was not written either");
+});
+
+test("a booked day Turo marks editable is priced only when allow_booked is asked, and its undo says so too", async () => {
+  const turo = fakeTuro();
+  const ask = { prices: [{ date: day(9), amount: 67 }] };
+  const refused = await runSetting({ operation: "prices", mode: "write", vehicle_id: CAR, values: ask }, turo.call, noWait);
+  assert.equal(refused.ok, false);
+  assert.match(refused.result, new RegExp(`${day(9)} has a reservation`));
+  assert.equal(writes(turo.calls).length, 0);
+
+  const out = await runSetting(
+    { operation: "prices", mode: "write", vehicle_id: CAR, values: { ...ask, allow_booked: true } }, turo.call, noWait
+  );
+  assert.equal(out.ok, true, out.result);
+  assert.equal(turo.days.get(day(9))?.price, 67);
+  assert.deepEqual(out.detail?.restore?.values, { prices: [{ date: day(9), amount: 127 }], automatic: [], allow_booked: true });
+  const back = await runSetting({ ...out.detail!.restore!, mode: "write", vehicle_id: CAR }, turo.call, noWait);
+  assert.equal(back.ok, true, back.result);
+  assert.equal(turo.days.get(day(9))?.price, 127);
+});
+
+test("allow_booked never prices a booked day Turo will not edit", async () => {
+  const turo = fakeTuro();
+  const out = await runSetting(
+    { operation: "prices", mode: "write", vehicle_id: CAR, values: { prices: [{ date: day(5), amount: 67 }], allow_booked: true } },
+    turo.call, noWait
+  );
+  assert.equal(out.ok, false);
+  assert.match(out.result, new RegExp(`${day(5)} cannot be priced`));
+  assert.equal(writes(turo.calls).length, 0);
 });
 
 for (const [name, values, said] of [

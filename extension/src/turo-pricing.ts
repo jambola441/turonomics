@@ -5,7 +5,10 @@
  * is checked here, against the live calendar, before anything is written:
  *
  * - only dates Turo marks editable and no reservation touches (a booked day
- *   already has its price; a trip's first or last day is left alone too);
+ *   already has its price; a trip's first or last day is left alone too),
+ *   unless allow_booked is asked for: then a booked day Turo still marks
+ *   editable can be priced, for a guest's change to the trip (an earlier
+ *   pickup priced as a part day, say). A day Turo will not edit never is;
  * - nothing in the past, nothing more than a year out;
  * - whole dollars within Turo's own minimum and maximum for the car.
  *
@@ -145,13 +148,17 @@ interface PriceAsk {
   fixed: Map<string, number>;
   /** dates back to Turo's automatic price */
   automatic: string[];
+  /** Price a booked day too, if Turo marks it editable. */
+  allowBooked: boolean;
 }
 
 export function parseAsk(values: Values): PriceAsk {
   const fixed = new Map<string, number>();
   const automatic: string[] = [];
-  const unknown = Object.keys(values).filter((k) => k !== "prices" && k !== "automatic");
-  if (unknown.length) throw new Refused(`unknown value ${unknown.join(", ")}; prices takes prices and automatic`);
+  const unknown = Object.keys(values).filter((k) => k !== "prices" && k !== "automatic" && k !== "allow_booked");
+  if (unknown.length) throw new Refused(`unknown value ${unknown.join(", ")}; prices takes prices, automatic and allow_booked`);
+  if (values.allow_booked !== undefined && typeof values.allow_booked !== "boolean") throw new Refused("allow_booked is true or false");
+  const allowBooked = values.allow_booked === true;
   const prices = values.prices ?? [];
   if (!Array.isArray(prices)) throw new Refused("prices is a list of {date, amount}");
   for (const item of prices as Values[]) {
@@ -173,7 +180,7 @@ export function parseAsk(values: Values): PriceAsk {
     automatic.push(date);
   }
   if (!fixed.size && !automatic.length) throw new Refused("nothing to change");
-  return { fixed, automatic };
+  return { fixed, automatic, allowBooked };
 }
 
 /** Why each date cannot be changed; empty when all can. */
@@ -185,7 +192,7 @@ export function problems(ask: PriceAsk, days: Map<string, CalendarDay>, today: s
     if (date < today) out.push(`${date} is past`);
     else if (daysBetween(today, date) > MAX_AHEAD_DAYS) out.push(`${date} is more than a year out`);
     else if (!day) out.push(`${date} is not on the calendar`);
-    else if (day.booked) out.push(`${date} has a reservation`);
+    else if (day.booked && !ask.allowBooked) out.push(`${date} has a reservation`);
     else if (!day.editable) out.push(`${date} cannot be priced`);
     else {
       const wanted = ask.fixed.get(date);
@@ -329,6 +336,7 @@ export async function runPricing(
         prices: dates.filter((d) => before.get(d)?.source === "OWNER" && before.get(d)?.price != null)
           .map((d) => ({ date: d, amount: Math.round(before.get(d)?.price as number) })),
         automatic: dates.filter((d) => before.get(d)?.source !== "OWNER"),
+        ...(ask.allowBooked ? { allow_booked: true } : {}),
       },
     };
     return {

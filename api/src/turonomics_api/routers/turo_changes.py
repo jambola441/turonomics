@@ -108,7 +108,9 @@ SETTINGS: dict[str, Setting] = {
         "Set calendar prices. values: prices, a list of {date: YYYY-MM-DD, amount: whole "
         "dollars}, and/or automatic, a list of dates to give back to Turo's automatic "
         "price. Refused whole, naming the dates, if any is booked, past, over a year out, "
-        "or outside Turo's min and max; each date's outcome is reported."),
+        "or outside Turo's min and max; each date's outcome is reported. allow_booked: "
+        "true also prices a booked day Turo still marks editable (a trip's first or last "
+        "day), for a change a guest asked for; extension 1.29.0 or later."),
         readable=False),
     "business_hours": Setting(ACCOUNT, (
         "When guests can pick up and return. values: alwaysAvailable and/or week, the "

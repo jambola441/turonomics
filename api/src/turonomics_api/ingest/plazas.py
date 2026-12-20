@@ -19,6 +19,12 @@ Three codes were not identified at all and are not here: 521, 522, 583. A
 crossing at one of them is listed on the map, not placed; the statement's
 Agency column is the likeliest thing to say what they are.
 
+``17S`` is how a statement names the Turnpike's interchange 17 when it is left
+southbound, which is the only way to leave there (NJTA lists it as "17: NJ-3,
+LINCOLN TUNNEL"; northbound traffic uses 16E). No published key spells the
+suffix out: it was read off a statement where it was charged twenty minutes
+before the Lincoln Tunnel, and it shares interchange 17's point.
+
 Some codes are read differently by different agencies, and the low rows are
 the second readings: ``104`` is Delaware's Dover plaza (its own E-ZPass map
 signs it as Exit 104), and only a statement naming MassDOT makes it the Mass
@@ -83,6 +89,7 @@ NJTP,14C,NJ Turnpike Interchange 14C (Jersey City),40.7063,-74.0619,medium,,http
 NJTP,15E,NJ Turnpike Interchange 15E (Newark),40.7308,-74.1245,medium,,https://www.openstreetmap.org/way/171775504
 NJTP,15W,NJ Turnpike Interchange 15W (Kearny),40.7543,-74.1231,high,,https://www.openstreetmap.org/way/58821362
 NJTP,17,NJ Turnpike Interchange 17 (Secaucus),40.7823,-74.0526,medium,,https://www.openstreetmap.org/way/58820958
+NJTP,17S,"NJ Turnpike Interchange 17 (Secaucus, NJ-3 / Lincoln Tunnel), southbound exit",40.7823,-74.0526,medium,,https://www.openstreetmap.org/way/58820958
 NJTP,18W,NJ Turnpike Interchange 18W (Carlstadt),40.8115,-74.0601,medium,,https://www.openstreetmap.org/node/2018470548
 NJTP,19W,NJ Turnpike Interchange 19W (Carlstadt),40.8141,-74.0587,high,,https://www.openstreetmap.org/node/103103629
 GSP,BER,Garden State Parkway Bergen toll,40.9084,-74.0975,high,,https://www.openstreetmap.org/way/45439686
